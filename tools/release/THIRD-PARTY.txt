@@ -1,0 +1,37 @@
+Third-party software and content in this package
+================================================
+
+AP Mod Launcher mod tools (src, blender\*.py)
+  MIT License, see LICENSE.
+
+Launcher window (launcher\MainWindow.xaml, AP Mod Launcher.exe)
+  Design adapted from the Azur Promilia English patch launcher by kowa-lski,
+  https://gitlab.com/kowa-lski/azur-en-patch (commit 00ab213).
+  GNU Affero General Public License v3, see launcher\LICENSE. The launcher's complete
+  source is in the launcher folder (App.cs, Overlay.cs, MainWindow.xaml, app.manifest,
+  build.ps1) and at https://github.com/ph1-st/ap-mod-launcher.
+  Only the window design is shared; this package does not load anything into the game.
+
+Blender (blender\app)
+  GNU General Public License v3 or later, see blender\app\Blender 5.3\license.
+  Unmodified official Windows build of Blender 5.3 (debug symbols left out).
+  Source code: https://download.blender.org/source/ and
+  https://projects.blender.org/blender/blender
+
+Python (python)
+  Python Software Foundation License, see python\LICENSE.txt.
+  Standalone build from https://github.com/astral-sh/python-build-standalone.
+  Packages: NumPy (BSD), PyCryptodome (BSD/Public Domain), UnityPy (MIT) and their
+  dependencies; licences in python\Lib\site-packages\*.dist-info. UnityPy's audio
+  helper (fmod_toolkit) is replaced by a small stand-in: the FMOD library it loads is
+  not included (these tools never export audio).
+
+English translation (workspace\english)
+  acedus (acedy): translations and the asset replacer approach.
+  phist_ (ph1st): translations and the GTHud HUD translation tool (MIT).
+  Curated combination of their published work; all credit goes to them.
+
+Game content
+  No game files are included: character models, artwork and catalogs are built on your
+  computer from your own installed copy of Azur Promilia. Azur Promilia and its content
+  belong to their respective owners.

@@ -1,0 +1,208 @@
+"""Build the AP Mod Launcher release: one folder and one zip with everything needed to edit
+characters and play with the edits, but no game files (characters are built from the
+player's own game on first use).
+
+  python tools/build_release.py [--version 0.9.7] [--blender BLENDER_FOLDER] [--dist OUT]
+
+Contents: AP Mod Launcher.exe (+ launcher/), a standalone Python 3.13 with the project's
+dependencies (python/), the mod tools (src/), the editor scripts and a portable Blender
+(blender/), the community English translation and the character names (workspace/),
+README.txt and the licences.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+BLENDER_SCRIPTS = (
+    "ap_mod_tools.py",
+    "ap_editor.py",
+    "prepare_character.py",
+    "open_character.py",
+    "bake_walk.py",
+    "apply_preset.py",
+)
+BLENDER_SKIP = ("blender.pdb",)  # debug symbols (blender.exe links every DLL: keep them)
+DEPENDENCIES = ("numpy>=1.26", "pycryptodome>=3.20", "UnityPy>=1.25.4,<2")
+LAUNCHER_FILES = (  # the launcher's source ships with it (GNU AGPLv3, launcher/LICENSE)
+    "App.cs",
+    "Overlay.cs",
+    "MainWindow.xaml",
+    "app.manifest",
+    "build.ps1",
+    "App.ico",
+    "LICENSE",
+)
+FMOD_STUB = '''"""Stand-in for fmod_toolkit in AP Mod Launcher.
+
+UnityPy imports fmod_toolkit for audio export, which these tools never use. The real
+package loads the FMOD library (proprietary, under its own licence), which is not shipped.
+"""
+
+__version__ = "0.0-stub"
+
+
+def _unavailable(*args, **kwargs):
+    raise RuntimeError("Audio export is not available in AP Mod Launcher (no FMOD library).")
+
+
+get_pyfmodex_system_instance = raw_to_wav = sound_to_wav = subsound_to_wav = _unavailable
+'''
+
+
+def run(*cmd: str) -> str:
+    print("  >", " ".join(cmd))
+    env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}  # not the dev venv
+    proc = subprocess.run(
+        cmd, capture_output=True, text=True, cwd=Path.home(), env=env, check=False
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"{' '.join(cmd)} failed:\n{proc.stdout}\n{proc.stderr}")
+    return proc.stdout.strip()
+
+
+def copy_python(out: Path) -> None:
+    """A relocatable CPython 3.13 (python-build-standalone, via uv) with the dependencies."""
+    run("uv", "python", "install", "3.13")
+    exe = Path(run("uv", "python", "find", "--managed-python", "--no-project", "3.13"))
+    if "uv" not in exe.parts or exe.parent.name == "Scripts":
+        raise RuntimeError(f"expected uv's standalone Python, got {exe}")
+    shutil.copytree(exe.parent, out, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    (out / "EXTERNALLY-MANAGED").unlink(missing_ok=True)
+    for marker in out.glob("Lib/EXTERNALLY-MANAGED"):
+        marker.unlink()
+    run(
+        "uv", "pip", "install", "--break-system-packages", "--python", str(out / "python.exe"),
+        *DEPENDENCIES,
+    )  # fmt: skip
+    site = out / "Lib" / "site-packages"
+    for package in ("fmod_toolkit", "pyfmodex"):  # FMOD's library: not ours to ship, never used
+        shutil.rmtree(site / package, ignore_errors=True)
+    (site / "fmod_toolkit").mkdir()
+    (site / "fmod_toolkit" / "__init__.py").write_text(FMOD_STUB, encoding="utf-8")
+    run(
+        str(out / "python.exe"),
+        "-c",
+        "import UnityPy, fmod_toolkit; print(fmod_toolkit.__version__)",
+    )
+    if list(out.rglob("*fmod*.dll")):
+        raise RuntimeError("an FMOD library is still in the Python copy")
+    for cache in out.rglob("__pycache__"):
+        shutil.rmtree(cache, ignore_errors=True)
+
+
+def copy_blender(source: Path, out: Path) -> None:
+    def skip(folder, names):
+        return [n for n in names if n in BLENDER_SKIP or n.endswith(".lib") or n == "__pycache__"]
+
+    shutil.copytree(source, out, ignore=skip)
+    (out / "portable").mkdir(exist_ok=True)  # Blender keeps its settings here, not in AppData
+
+
+def build(version: str, blender: Path, dist: Path = REPO / "dist") -> Path:
+    name = f"AP-Mod-Launcher-{version}"
+    root = dist / name
+    if root.exists():
+        used = [
+            p for p in ("workspace/catalog.sqlite", "workspace/index.jsonl") if (root / p).exists()
+        ]
+        used += [str(p.relative_to(root)) for p in (root / "workspace/mods").glob("*/mod.json")]
+        if used:  # someone runs this copy: never delete their catalog or edits
+            raise SystemExit(
+                f"{root} is in use ({', '.join(used[:3])}). Move it out of dist or delete it "
+                "yourself, then build again."
+            )
+        shutil.rmtree(root)
+    root.mkdir(parents=True)
+
+    print("launcher")
+    subprocess.run(
+        [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(REPO / "launcher" / "build.ps1"),
+            "-Output",
+            str(root / "AP Mod Launcher.exe"),
+        ],
+        check=True,
+    )
+    (root / "launcher").mkdir()
+    for f in LAUNCHER_FILES:
+        shutil.copy2(REPO / "launcher" / f, root / "launcher" / f)
+
+    print("mod tools")
+    shutil.copytree(
+        REPO / "src" / "ap_modding",
+        root / "src" / "ap_modding",
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+    )
+    (root / "blender").mkdir()
+    for script in BLENDER_SCRIPTS:
+        shutil.copy2(REPO / "blender" / script, root / "blender" / script)
+
+    print("workspace (no game files)")
+    ws = root / "workspace"
+    # without the dot files (caches written on this PC: every copy makes its own) and the
+    # old UI pack (a game file; the current client no longer has that pack)
+    shutil.copytree(
+        REPO / "workspace" / "english", ws / "english", ignore=shutil.ignore_patterns(".*", "*.r")
+    )
+    (ws / "characters").mkdir(parents=True)
+    shutil.copy2(REPO / "workspace" / "characters" / "names.json", ws / "characters")
+    for folder in ("mods", "edits", "presets", "launcher"):
+        (ws / folder).mkdir(exist_ok=True)
+
+    print("python")
+    copy_python(root / "python")
+    print("blender")
+    copy_blender(blender, root / "blender" / "app" / blender.name)
+
+    for f in ("LICENSE",):
+        shutil.copy2(REPO / f, root / f)
+    shutil.copy2(REPO / "tools" / "release" / "README.txt", root / "README.txt")
+    shutil.copy2(REPO / "tools" / "release" / "THIRD-PARTY.txt", root / "THIRD-PARTY.txt")
+
+    print("zip")
+    archive = dist / f"{name}.zip"
+    archive.unlink(missing_ok=True)
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        for path in sorted(root.rglob("*")):
+            arc = Path(name) / path.relative_to(root)
+            if path.is_dir():
+                if not any(path.iterdir()):
+                    zf.writestr(str(arc).replace("\\", "/") + "/", "")
+            else:
+                zf.write(path, arc)
+    print(f"{archive} ({archive.stat().st_size / 2**20:.0f} MB)")
+    return archive
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--version", default="0.9.7")
+    parser.add_argument(
+        "--blender", type=Path, default=Path("C:/Program Files/Blender Foundation/Blender 5.3")
+    )
+    parser.add_argument(
+        "--dist", type=Path, default=REPO / "dist", help="output folder (default: dist)"
+    )
+    args = parser.parse_args()
+    if not (args.blender / "blender.exe").exists():
+        print(f"Blender not found: {args.blender}")
+        return 1
+    build(args.version, args.blender, args.dist.resolve())
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

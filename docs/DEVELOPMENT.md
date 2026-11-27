@@ -1,0 +1,269 @@
+# AP Mod Launcher: development notes
+
+AP-Modding is a cosmetic 3D mod toolkit for the PC release of Azur Promilia:
+export a character to Blender, reshape the body with natural sliders, remove
+parts, add jiggle zones and preview them on the game's own animations, then
+write the result into the game files as a patch with a full backup and
+one-command restore. It is a file patch applied while the game is closed; it
+does not inject into or interfere with the running game or its anti-cheat.
+
+Body edits are limited to the supported characters (`characters.SUPPORTED_BODY_TYPES`).
+
+This repository is separate from AP-AutoTranslate. It does not contain game
+assets or generated exports; mods store only differences from the original.
+
+## Workflow
+
+```powershell
+# once: index the client (about 10 minutes) and build the catalog
+apmod build-catalog workspace\catalog-1.0.2-3219598.jsonl
+
+apmod characters                 # supported characters and their parts
+apmod export 108001              # -> workspace\exports\char_108001.glb
+blender --background --factory-startup --python blender\open_character.py `
+  -- workspace\exports\char_108001.glb workspace\exports\char_108001.blend
+apmod motions 108001             # game animations for the Blender preview
+```
+
+### Character library
+
+```powershell
+apmod prepare list           # playable characters, their skins, locked body types
+apmod prepare all            # every supported playable character and skin
+apmod prepare 108001         # one character (id or name), e.g. after an update
+apmod prepare all --rename   # after editing workspace\characters\names.json
+```
+
+This writes `workspace\characters\<Name> (<id>)\<name>_<outfit>.blend` (with
+"Start shaping" done and every slider and jiggle zone checked on that body) and
+the character's own game animations in `motions\`. Export mod writes to
+`workspace\mods`. Playable means the character has combat animations (NPCs
+don't); unsupported body types are skipped.
+
+### Presets
+
+In Blender, **Presets** saves the body sliders, skirt length, jiggle zones and
+physics of the open character (`workspace\presets\<name>.json`) and applies a
+preset to another character. To give every character the same buff:
+
+```powershell
+apmod preset <name> all --export     # apply to every prepared character, export mods
+apmod preset <name> Terara Mitty     # only some characters (names or ids)
+```
+
+Fine-tune single characters afterwards in Blender and use **Export mod** again.
+
+In Blender, install `blender\ap_mod_tools.py` (Preferences > Add-ons > Install
+from Disk), open the .blend, press N and use the **AP Mod** tab:
+
+- **Chest / Butt / Belly / Body**: shape sliders (size, lift, shape, spacing,
+  height, hips, thighs, waist; belly size, height, width, sag and a fat fold).
+- **Clothes**: skirt length (the game's skirt physics bones are shortened or
+  lengthened with it), **Hide skirt** (Blender only, to watch the body move) and
+  **Remove skirt / tail in game** (also when they are part of the outfit mesh).
+- **Jiggle zones**: butt, belly and thighs. The jiggle is anchored to the bones
+  that already carry the flesh (for example the leg's twist and adjust bones),
+  so without jiggle the body moves exactly like the game's own skinning and
+  the flesh only shakes in place on top of it.
+- **Physics**: settings per part (chest, butt, belly, thighs): firmness,
+  damping, max travel, sway, strength and gravity, plus a limit for one
+  direction per zone (up/down, front/back or side to side) and **Impact reach**
+  (a lever: the point that feels the motion sits further out along the leg, so
+  each footstep gives firm flesh a short strong shake instead of a slow sway;
+  thighs and butt default to this impact style; thighs also have **Up/down
+  shake**, which adds a bounce visible from the front). A readout shows how many times
+  per second the part shakes and how fast it settles. Each zone gets its
+  own spring component in the game; chest settings are the game's own chest
+  component, which also moves the ears. **Strong test** makes a part very
+  visible for checking in the game.
+- **Motion preview**: the game's own animations (walk, run, jumps, character
+  poses; loaded automatically from the motions folder) and procedural tests
+  (bounce, hip sway, landing, sudden stop, hop, twist). The preview computes the
+  game's physics steps (90 per second, same damping, strength and limits), and
+  **Speed** plays it in slow motion without changing the result.
+- **Parts**: untick a mesh to remove it (a mesh deleted in Blender is removed
+  too). **Export mod** writes `workspace\mods\<name>`.
+
+The game's own physics show only 20% of their simulated movement and the chest
+uses heavy damping (0.3 per step, 0.1 sway), which is why its jiggle is subtle.
+
+### Launcher
+
+Build the launcher window once (it uses the C# compiler that comes with Windows):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File launcher\build.ps1   # -> AP Mod Launcher.exe
+```
+
+**AP Mod Launcher.exe** (or **AP Mod Launcher.bat**):
+
+- **Your edits**: switch on the edits (model mods) to load; one per outfit. The pencil
+  reopens an edit in the editor.
+- **English translation**, **Remove skirts / tails on every edit**.
+- **Start** (or **Apply & Start** when the choice changed) patches the game files
+  (with backup) and starts the game normally. Settings has **Restore original game
+  files**, the folders, the log and the background picker.
+- **Edit a character**: choose a character outfit and select **Edit**. The editor is
+  Blender reduced to one view and the AP sliders (`blender\ap_editor.py`): right drag
+  rotates, left drag pans, the wheel zooms; body, clothes, jiggle, a test animation,
+  presets and **Save** (Ctrl+S). Saved edits go to `workspace\edits` and appear in
+  the launcher. A character that is not prepared yet is prepared from the game first.
+
+The backgrounds are the characters' art from your own game files
+(`workspace\launcher\backgrounds`, saved by `python -m ap_modding.launcher_api art`).
+The window's design is adapted from kowa-lski's English patch launcher
+(<https://gitlab.com/kowa-lski/azur-en-patch>, GNU AGPLv3); the `launcher` folder is
+under that licence, the rest of the project stays MIT. Only the window was reused:
+that patch loads a DLL into the game, which this project does not do.
+
+**Start** patches the game files and starts the game; when the game closes, the launcher
+puts the original files back (and does so at its next start if it was closed while the game
+ran). Update the game only with the official launcher, never while it runs from here.
+
+### Release
+
+```powershell
+python tools\build_release.py --version 0.9.0   # -> dist\AP-Mod-Launcher-0.9.0(.zip)
+```
+
+One folder with the launcher, a standalone Python with the dependencies, the mod tools, the
+editor scripts, a portable Blender, the English translation and `tools\release\README.txt`.
+No character models or other game assets: the first start indexes the player's own game
+(`launcher_api setup`) and each character is built from it on its first Edit.
+
+The older Tk launcher is still there: `apmod gui`. Tick the model mods and,
+optionally, **English** (the community English patch by acedus and phist_,
+read from `workspace\english`), then **Apply & Launch**. Applying a different
+selection builds it first (from the original files) and then swaps it in;
+**Restore originals** undoes everything. Only one mod per outfit can be
+ticked. New exports appear in the list automatically. **Remove skirts** and
+**Remove tails** take them off every applied mod (`--remove-skirts`,
+`--remove-tails` on the command line).
+
+The same from the command line:
+
+```powershell
+apmod mod build workspace\mods\<name> [more mods] [--english]   # stage only
+apmod mod install workspace\mods\<name> [--english]             # build + install
+apmod mod status
+apmod mod restore                         # always before a game update
+apmod launch
+```
+
+## Quick start
+
+```powershell
+cd D:\AP-Modding
+py -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -e ".[dev]"
+
+apmod --game-root "C:\Games\YostarGames\AZUPRO_JP" inspect
+```
+
+To inspect a specific Unity bundle without exporting it:
+
+```powershell
+apmod probe-bundle `
+  "C:\Games\YostarGames\AZUPRO_JP\AzurPromiliaJP_Data\.res\default_package\BundleFiles\BUNDLE_FILE.r"
+```
+
+`AP_GAME_ROOT` may be set instead of passing `--game-root` every time.
+
+## Proposed workflow
+
+```text
+installed client (read-only)
+        -> asset catalog and dependency graph
+        -> reference export (glTF)
+        -> Blender editing
+        -> rig/material/LOD validation
+        -> standalone preview
+        -> .apmod delta package
+        -> transactional apply or restore
+```
+
+An `.apmod` package should contain only original user work, metadata, and the
+minimum binary delta needed to reproduce an edit. It must not redistribute the
+game's original meshes, textures, audio, or other assets.
+
+## Roadmap
+
+### 1. Asset catalog
+
+- Parse package manifests and map logical asset paths to bundle files.
+- Find character prefabs, `SkinnedMeshRenderer` objects, avatars, animations,
+  materials, textures, shaders, LOD groups, cloth, and secondary-motion data.
+- Produce a stable character/dependency report keyed by client version and file
+  hashes.
+
+### 2. Blender round trip
+
+- Export a selected character to glTF with skeleton, skin weights, blendshapes,
+  material slots, and reference textures.
+- Provide a Blender add-on that retains AP asset identifiers in custom
+  properties.
+- Re-import a modified mesh without changing animation bindings.
+
+### 3. Validation and preview
+
+- Check bone names, bind poses, weight limits, blendshape names, vertex limits,
+  material slots, LOD ordering, and bounds.
+- Keep gameplay colliders and gameplay data outside the editable surface.
+- Preview the result with representative animations in a standalone Unity
+  viewer before creating a patch.
+
+### 4. Mod format and patch transactions
+
+- Define a versioned `.apmod` manifest and content-addressed payloads.
+- Restrict the format to cosmetic mesh, texture, and material changes.
+- Require exact source hashes before applying a delta.
+- Back up every target, apply atomically, verify the result, and support a full
+  restore before launcher repair or game updates.
+- Reject executable, metadata, account, economy, unlock, skin-entitlement, and
+  gameplay-table changes.
+
+### 5. Compatibility research
+
+- Measure what the official launcher repairs or replaces.
+- Keep runtime injection and anti-cheat interference out of scope.
+- Treat live-client use as experimental unless the publisher provides an
+  approved modding path.
+
+## Repository layout
+
+```text
+src/ap_modding/
+  installation.py   installed-client discovery and paths
+  mmap_container.py read-only MMap container access
+  metadata.py       current client metadata access and bundle-key recovery
+  unity_access.py   UnityPy setup and bundle summaries
+  unitycn.py        byte-exact read/write of the client's encrypted bundles
+  yoo_manifest.py   YooAsset catalog parsing and pack splicing
+  catalog.py        asset path / CAB -> bundle lookup (SQLite)
+  assets.py         object loading across bundles
+  characters.py     character -> parts, supported body types
+  export_gltf.py    character export to .glb (skeleton, skin, textures)
+  anim.py           AnimationClip decoding for motion previews
+  modbuild.py       apply a mod to every detail level, stage patched packs
+  patchset.py       combine changes from several sources into one install
+  english.py        optional English layer (port of the community patcher)
+  selection.py      build any combination of mods + English
+  installer.py      install with backup, status, restore, launch
+  launcher.py       the AP Mod Launcher window
+  cli.py            `apmod` commands
+blender/
+  open_character.py headless .glb -> ready-to-edit .blend
+  ap_mod_tools.py   Blender add-on: sliders, jiggle zones, preview, export
+tests/               synthetic unit tests; no game assets
+```
+
+## Development rules
+
+- The installed game is read-only during research and tests.
+- Fixtures and tests must not contain copyrighted game assets.
+- Never distribute original client content or recovered keys in reports.
+- Every future write operation must support dry-run, backup, verification, and
+  restore.
+- Cosmetic changes must remain separate from gameplay systems and entitlements.
+

@@ -1,0 +1,82 @@
+AP Mod Launcher - Azur Promilia (Japanese PC client)
+====================================================
+
+Edit the body shape, jiggle, skirt and outfit of the playable characters and play
+with the community English translation. Your edits are patched into the game files when
+you press Start and the original files are put back when the game closes. Nothing is
+loaded into the running game.
+
+
+FIRST START
+1. Update the game with the official launcher.
+2. Extract this zip to a folder you can write to (for example D:\AP-Mod-Launcher,
+   not Program Files).
+3. Run "AP Mod Launcher.exe". Windows may warn that the app is unknown:
+   choose "More info" > "Run anyway".
+4. Choose AzurPromiliaJP.exe in your AZUPRO_JP game folder.
+5. The first start gets everything ready once: it reads the game files and builds every
+   character for the editor (about 15 minutes; the backgrounds appear right away and the
+   launcher shows how far it is).
+
+
+EDIT A CHARACTER
+1. Choose a character and outfit under "Edit a character" and press Edit.
+2. The editor opens:
+     right mouse drag = rotate, left mouse drag = pan, mouse wheel = zoom
+     sliders on the right: Body, Clothes, Jiggle, Test animation (Space plays it)
+     Presets: save a look and apply it to other characters
+3. Type a name at the top and press Save (or Ctrl+S). Close the editor when done.
+   The pencil next to an edit in the launcher opens it again.
+
+
+PLAY
+1. Switch your edits on under "Your edits" (one edit per outfit).
+2. English translation, Remove skirts, Remove tails and Character Transparency apply to
+   the whole session. Character Transparency off: the characters that can be edited no
+   longer turn see-through when the camera looks up at them (hair, face and see-through
+   clothes included). The first Start with it off takes a few minutes longer; later
+   Starts are quick until you change your choices.
+3. Press Start. Keep the launcher open (minimised is fine) while you play: when the game
+   closes it puts the original files back.
+
+
+GAME UPDATES - IMPORTANT
+Always update or repair the game with the official launcher, and only while the game is
+not running from here. The update checks every game file; patched files could fail that
+check or be downloaded again. If the launcher was closed while you played, open it once
+before updating: it puts the original files back first.
+After an update the launcher catches up by itself the next time it opens (or when you
+press Start): it reads the new game files and builds new and changed characters again,
+usually in a minute or two. Your edits are applied to the new models. The English
+translation is made for one game version; after an update it is skipped until a new
+translation is available.
+
+
+PERFORMANCE OVERLAY
+The Performance overlay switch (under your edits) shows FPS, CPU and GPU load and
+temperature in the top left corner of the game window while the game is in front. It is a
+separate see-through window on top of the game and reads Windows' own counters.
+WARNING: the overlay is off by default. Nothing is loaded into the game, but anti-cheat
+software (ACE) might detect a window drawn on top of the game (cheat overlays work that
+way too). Turn it on at your own risk.
+- FPS needs Windows' permission to read frame timings (the same one the Xbox Game Bar
+  asks for). Press "Allow FPS" in Settings: Windows asks for admin approval once; sign
+  out of Windows and back in afterwards.
+- CPU temperature comes from the sensor Windows reports. On some PCs that is the
+  motherboard's sensor, or there is none (then it shows -).
+
+
+GOOD TO KNOW
+- The characters listed under "Edit a character" are the ones that can be edited.
+- Your edits, presets and the characters built from your game live in the workspace folder.
+  Keep that folder when you move to a new version of this launcher.
+- Settings (gear icon): game folder, folders, launcher log, backgrounds,
+  "Restore original game files".
+- Use at your own risk: the publisher has not approved modding tools.
+- New versions and the source code: https://github.com/ph1-st/ap-mod-launcher
+
+
+CREDITS
+English translation: acedus (acedy) and phist_ (ph1st). Launcher window design adapted
+from kowa-lski's azur-en-patch launcher. Editor: Blender (blender.org).
+See THIRD-PARTY.txt for licences.

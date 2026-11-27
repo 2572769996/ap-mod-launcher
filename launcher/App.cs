@@ -1,0 +1,744 @@
+// AP Mod Launcher: picks the edits (model mods) and the English translation, patches them into
+// the game files before the game starts (src/ap_modding/launcher_api.py does the work), starts
+// the game normally and opens characters in the editor. Nothing is loaded into the game.
+//
+// The window design (MainWindow.xaml) is adapted from the Azur Promilia English patch launcher
+// by kowa-lski (GNU AGPLv3); this folder is under the same licence (LICENSE).
+
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Text;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Markup;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
+using System.Windows.Shell;
+using System.Windows.Threading;
+using Ellipse = System.Windows.Shapes.Ellipse;
+
+[assembly: AssemblyTitle("AP Mod Launcher")]
+[assembly: AssemblyProduct("AP Mod Launcher")]
+[assembly: AssemblyVersion("0.1.0.0")]
+
+namespace ApModding.Launcher {
+    public static class App {
+        [STAThread]
+        public static int Main(string[] args) {
+            // the elevated helper of "Allow FPS" (FpsPermission.RequestGrant): add the user, exit
+            if (args.Length >= 2 && args[0] == "--allow-fps") return FpsPermission.Grant(args[1]);
+            AppContext.SetSwitch("Switch.System.Windows.DoNotScaleForDpiChanges", false);
+            bool preview = args.Length >= 2 && args[0] == "--preview";
+            // one launcher at a time: two would patch and restore the same game files
+            bool first;
+            var single = new System.Threading.Mutex(true, @"Local\APModLauncher", out first);
+            if (!first && !preview) {
+                MessageBox.Show("AP Mod Launcher is already open (look in the taskbar).", "AP Mod Launcher", MessageBoxButton.OK, MessageBoxImage.Information);
+                return 0;
+            }
+            try {
+                Backend.Locate();
+                var application = new Application();
+                application.ShutdownMode = ShutdownMode.OnMainWindowClose;
+                if (preview) return Preview(args);
+                var controller = new LauncherWindow(false);
+                application.Run(controller.Window);
+                GC.KeepAlive(single);
+                return 0;
+            } catch (Exception error) {
+                if (args.Length >= 2 && args[0] == "--preview") { File.WriteAllText(args[1] + ".error.txt", error.ToString()); return 1; }
+                MessageBox.Show(error.Message, "AP Mod Launcher", MessageBoxButton.OK, MessageBoxImage.Error);
+                return 1;
+            }
+        }
+
+        // Renders the window to a PNG without showing it: --preview out.png [settings]
+        static int Preview(string[] args) {
+            var controller = new LauncherWindow(true);
+            controller.LoadNow();
+            if (args.Length > 2 && args[2] == "settings") controller.ShowSettings(true);
+            double width = 1120, height = 660;
+            var scene = (FrameworkElement)controller.Window.Content;
+            scene.Width = width; scene.Height = height;
+            scene.Measure(new Size(width, height)); scene.Arrange(new Rect(0, 0, width, height)); scene.UpdateLayout();
+            controller.Window.Dispatcher.Invoke(new Action(() => { }), DispatcherPriority.ApplicationIdle);
+            scene.UpdateLayout();
+            var bitmap = new RenderTargetBitmap((int)width, (int)height, 96, 96, PixelFormats.Pbgra32);
+            bitmap.Render(scene);
+            var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            using (var stream = File.Create(args[1])) encoder.Save(stream);
+            return 0;
+        }
+    }
+
+    public sealed class Settings {
+        public string[] DisabledBackgrounds = new string[0];
+        public int Background;
+        public bool Follow = true;
+        public string Character = "";
+        public string Game = "";
+        public bool Warned, Chosen;          // Chosen: Edits/English/Remove below are the player's
+        public string[] Edits = new string[0];
+        public bool English = true;
+        public string[] Remove = new string[0];
+        public bool Overlay;                 // performance overlay over the game window
+    }
+
+    // Runs `python -m ap_modding.launcher_api ...` and reads its LOG / RESULT / FAIL lines.
+    public static class Backend {
+        public static string Root, Python, Game = "";
+        public static string Workspace { get { return Path.Combine(Root, "workspace"); } }
+        public static string LogPath { get { return Path.Combine(Workspace, "launcher", "launcher.log"); } }
+        static readonly object logLock = new object();
+
+        public static void Locate() {
+            string dir = AppDomain.CurrentDomain.BaseDirectory;
+            while (dir != null && !File.Exists(Path.Combine(dir, "src", "ap_modding", "launcher_api.py"))) dir = Path.GetDirectoryName(dir.TrimEnd('\\'));
+            if (dir == null) throw new InvalidOperationException("Put AP Mod Launcher.exe in the AP-Modding folder (next to src and workspace).");
+            Root = dir;
+            foreach (string candidate in new[] { Path.Combine(dir, "python", "python.exe"), Path.Combine(dir, ".venv", "Scripts", "python.exe") })
+                if (File.Exists(candidate)) { Python = candidate; break; }
+            if (Python == null) throw new InvalidOperationException("Python was not found (python\\python.exe or .venv). Set up the AP-Modding folder first.");
+            Directory.CreateDirectory(Path.GetDirectoryName(LogPath));
+        }
+
+        public static void Log(string line) {
+            lock (logLock) {
+                try { File.AppendAllText(LogPath, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + "  " + line + Environment.NewLine, Encoding.UTF8); } catch (IOException) { }
+            }
+        }
+
+        static string Quote(string value) {
+            if (value.Length > 0 && value.IndexOfAny(new[] { ' ', '"', '\t' }) < 0) return value;
+            return "\"" + value.Replace("\\\"", "\\\\\"").Replace("\"", "\\\"") + "\"";
+        }
+
+        public static Dictionary<string, object> RunNow(IList<string> args, Action<string> progress) {
+            var info = new ProcessStartInfo(Python, "-X utf8 -m ap_modding.launcher_api " + String.Join(" ", args.Select(Quote))) {
+                UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true,
+                WorkingDirectory = Root, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
+            };
+            string sources = Path.Combine(Root, "src");
+            info.EnvironmentVariables["PYTHONPATH"] = sources;
+            info.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
+            if (!String.IsNullOrEmpty(Game)) info.EnvironmentVariables["AP_GAME_ROOT"] = Game;
+            Log("> " + String.Join(" ", args));
+            using (var process = Process.Start(info)) {
+                process.ErrorDataReceived += (s, e) => { if (e.Data != null && e.Data.Trim().Length > 0) Log("  ! " + e.Data); };
+                process.BeginErrorReadLine();
+                Dictionary<string, object> result = null; string failure = null; string line;
+                while ((line = process.StandardOutput.ReadLine()) != null) {
+                    if (line.StartsWith("LOG ", StringComparison.Ordinal)) {
+                        Log("  " + line.Substring(4));
+                        if (progress != null && line.Trim().Length > 4 && !line.StartsWith("LOG Traceback", StringComparison.Ordinal) && !line.StartsWith("LOG   ", StringComparison.Ordinal)) progress(line.Substring(4).Trim());
+                    } else if (line.StartsWith("RESULT ", StringComparison.Ordinal)) {
+                        result = new JavaScriptSerializer { MaxJsonLength = Int32.MaxValue }.DeserializeObject(line.Substring(7)) as Dictionary<string, object>;
+                    } else if (line.StartsWith("FAIL ", StringComparison.Ordinal)) {
+                        failure = line.Substring(5); Log("  FAILED: " + failure);
+                    }
+                }
+                process.WaitForExit();
+                if (failure != null) throw new InvalidOperationException(failure);
+                if (result == null) throw new InvalidOperationException("The mod tools stopped without an answer. See the launcher log (Settings).");
+                return result;
+            }
+        }
+
+        public static Task<Dictionary<string, object>> Run(IList<string> args, Action<string> progress) {
+            return Task.Run(() => RunNow(args, progress));
+        }
+
+        public static bool GameRunning() {
+            var found = Process.GetProcessesByName("AzurPromiliaJP");
+            foreach (var p in found) p.Dispose();
+            return found.Length > 0;
+        }
+
+        public static string Text(IDictionary<string, object> data, string key) {
+            object value; return data != null && data.TryGetValue(key, out value) && value != null ? Convert.ToString(value, CultureInfo.InvariantCulture) : "";
+        }
+        public static IEnumerable<object> List(IDictionary<string, object> data, string key) {
+            object value;
+            if (data == null || !data.TryGetValue(key, out value) || value == null) return new object[0];
+            var items = value as IEnumerable;
+            return items == null || value is string ? new object[0] : items.Cast<object>();
+        }
+
+        public static Settings LoadSettings() {
+            try {
+                var value = new JavaScriptSerializer().Deserialize<Settings>(File.ReadAllText(Path.Combine(Workspace, "launcher", "settings.json"), Encoding.UTF8));
+                if (value == null) return new Settings();
+                if (value.DisabledBackgrounds == null) value.DisabledBackgrounds = new string[0];
+                if (value.Character == null) value.Character = "";
+                if (value.Game == null) value.Game = "";
+                if (value.Edits == null) value.Edits = new string[0];
+                if (value.Remove == null) value.Remove = new string[0];
+                return value;
+            } catch (Exception) { return new Settings(); }
+        }
+        public static void SaveSettings(Settings value) {
+            try { File.WriteAllText(Path.Combine(Workspace, "launcher", "settings.json"), new JavaScriptSerializer().Serialize(value), Encoding.UTF8); } catch (IOException) { }
+        }
+    }
+
+    sealed class Edit {
+        public string Name, Summary, Character, Id, Source;
+        public string[] Outfit;
+        public double Modified;
+        public ToggleButton Row;
+    }
+
+    public sealed class LauncherWindow {
+        public readonly Window Window;
+        readonly bool preview;
+        readonly Settings settings;
+        readonly DispatcherTimer poll = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+        readonly DispatcherTimer rotation = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
+        readonly List<Edit> edits = new List<Edit>();
+        HashSet<string> ticked = new HashSet<string>();
+        Dictionary<string, object> installed;   // what launcher_api state reported as installed
+        string[] backgrounds = new string[0];
+        string shownBackground;
+        bool ready, busy, running, syncing, tilesBuilt, englishAvailable, gameOk;
+        bool watching, seen;      // started from here: put the originals back when the game closes
+        bool closeNow;            // closing after the originals were put back
+        PerformanceOverlay overlay;   // shown over the game while it runs (Overlay setting)
+        bool fpsGranted;          // "Allow FPS" done in this Windows sign-in (takes effect at the next)
+        string problem;           // the last error of a start-up or status check, until it works again
+        DateTime startedAt;
+        int goneTicks;
+
+        T Element<T>(string name) where T : class { return Window.FindName(name) as T; }
+        ToggleButton Toggle(string name) { return Element<ToggleButton>(name); }
+        void Text(string name, string text) { Element<TextBlock>(name).Text = text; }
+        void Message(string title, string text) {
+            Text("StatusLabel", title); Text("StatusMessage", text);
+            Element<TextBlock>("StatusMessage").ToolTip = String.IsNullOrEmpty(text) ? null : text;
+        }
+        void Dot(string colour) { Element<Ellipse>("StatusDot").Fill = new SolidColorBrush((Color)ColorConverter.ConvertFromString(colour)); }
+
+        public LauncherWindow(bool preview) {
+            this.preview = preview;
+            settings = Backend.LoadSettings();
+            using (var stream = File.OpenRead(Path.Combine(Backend.Root, "launcher", "MainWindow.xaml"))) Window = (Window)XamlReader.Load(stream);
+            WindowChrome.SetWindowChrome(Window, new WindowChrome { CaptionHeight = 0, ResizeBorderThickness = new Thickness(6), GlassFrameThickness = new Thickness(0), CornerRadius = new CornerRadius(12), UseAeroCaptionButtons = false });
+            string icon = Path.Combine(Backend.Root, "launcher", "App.ico");
+            if (File.Exists(icon)) using (var stream = File.OpenRead(icon)) Window.Icon = BitmapFrame.Create(stream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
+            var area = SystemParameters.WorkArea;
+            Window.Width = Math.Min(1120, area.Width * 0.92); Window.Height = Math.Min(660, area.Height * 0.9);
+            Window.MinWidth = Math.Min(900, Window.Width); Window.MinHeight = Math.Min(520, Window.Height);
+            Window.WindowStartupLocation = WindowStartupLocation.CenterScreen;
+
+            Element<FrameworkElement>("Brand").MouseLeftButtonDown += (s, e) => { if (e.ClickCount == 2) Window.WindowState = Window.WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized; else Window.DragMove(); };
+            Element<FrameworkElement>("Header").MouseLeftButtonDown += (s, e) => { if (e.OriginalSource is Grid) Window.DragMove(); };
+            Element<Button>("CloseButton").Click += (s, e) => Window.Close();
+            Element<Button>("MinimizeButton").Click += (s, e) => Window.WindowState = WindowState.Minimized;
+            Element<Button>("SettingsButton").Click += (s, e) => ShowSettings(true);
+            Element<Button>("DismissSettings").Click += (s, e) => ShowSettings(false);
+            Element<Button>("PrimaryButton").Click += async (s, e) => await Apply(true);
+            Element<Button>("BrowseGame").Click += async (s, e) => { if (!busy && await PickGame()) { ShowSettings(false); await Initialize(); } };
+            Element<Button>("EditButton").Click += async (s, e) => await EditCharacter();
+            Element<Button>("RestoreButton").Click += async (s, e) => {
+                if (MessageBox.Show(Window, "Put the original game files back (no edits, no English)?", "Restore original game files", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+                ShowSettings(false); await Run("RESTORING ORIGINAL FILES", new List<string> { "restore" }, "ORIGINAL FILES RESTORED");
+            };
+            Element<Button>("AllEdits").Click += (s, e) => TickAll(true);
+            Element<Button>("NoEdits").Click += (s, e) => TickAll(false);
+            Element<Button>("OpenGame").Click += (s, e) => OpenFolder(Element<TextBox>("GamePath").Text);
+            Element<Button>("OpenEdits").Click += (s, e) => OpenFolder(Path.Combine(Backend.Workspace, "mods"));
+            Element<Button>("OpenLibrary").Click += (s, e) => OpenFolder(Path.Combine(Backend.Workspace, "characters"));
+            Element<Button>("OpenLog").Click += (s, e) => { if (File.Exists(Backend.LogPath)) Process.Start(new ProcessStartInfo("notepad.exe", "\"" + Backend.LogPath + "\"")); };
+            Element<Button>("ReloadArt").Click += async (s, e) => await LoadArt(true);
+            Element<Button>("AllBackgrounds").Click += (s, e) => { settings.DisabledBackgrounds = new string[0]; Save(); UpdateRotation(); SyncTiles(); };
+            var follow = Toggle("FollowToggle");
+            follow.IsChecked = settings.Follow;
+            follow.Checked += (s, e) => { settings.Follow = true; Save(); };
+            follow.Unchecked += (s, e) => { settings.Follow = false; Save(); };
+            var overlayToggle = Toggle("OverlayToggle");
+            overlayToggle.IsChecked = settings.Overlay;
+            overlayToggle.Checked += (s, e) => {   // off by default; on only after the warning
+                if (MessageBox.Show(Window, "The performance overlay is a separate window drawn on top of the game. Nothing is loaded into the game, but anti-cheat software (ACE) might still detect it: cheat overlays are windows on top of the game too.\n\nUse it at your own risk. Turn it on?", "Performance overlay", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) {
+                    overlayToggle.IsChecked = false;
+                    return;
+                }
+                settings.Overlay = true; Save(); SyncOverlay();
+            };
+            overlayToggle.Unchecked += (s, e) => { settings.Overlay = false; Save(); SyncOverlay(); };
+            Element<Button>("AllowFps").Click += async (s, e) => await AllowFps();
+            foreach (string name in new[] { "EnglishToggle", "RemoveSkirts", "RemoveTails", "Transparency" }) {
+                Toggle(name).Checked += (s, e) => UpdateState();
+                Toggle(name).Unchecked += (s, e) => UpdateState();
+            }
+            Element<ComboBox>("CharacterChoice").SelectionChanged += (s, e) => {
+                var item = Element<ComboBox>("CharacterChoice").SelectedItem as ComboBoxItem;
+                if (item == null) return;
+                var data = (Dictionary<string, object>)item.Tag;
+                settings.Character = Backend.Text(data, "id") + "/" + Backend.Text(data, "skin");
+                if (ready) { Save(); ShowCharacter(Backend.Text(data, "id")); }
+            };
+            Window.KeyDown += (s, e) => { if (e.Key == Key.Escape && Element<Grid>("SettingsOverlay").Visibility == Visibility.Visible) ShowSettings(false); };
+            Window.Activated += async (s, e) => {   // new exports appear
+                if (!ready || busy) return;
+                try { await Refresh(false); }
+                catch (Exception error) { Backend.Log("refresh: " + error.Message); problem = error.Message; UpdateState(); }
+            };
+            Window.Closing += async (s, e) => {
+                if (closeNow) return;
+                if (busy) {
+                    if (MessageBox.Show(Window, "Work is still running. Close anyway?", "AP Mod Launcher", MessageBoxButton.YesNo) != MessageBoxResult.Yes) e.Cancel = true;
+                    return;
+                }
+                if (!watching) return;
+                if (!Backend.GameRunning()) {   // the game has just closed, its files are still patched
+                    e.Cancel = true;
+                    await RestoreAfterGame();
+                    if (watching) MessageBox.Show(Window, "The original game files could not be put back yet. They are put back the next time you open this launcher.", "AP Mod Launcher", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    closeNow = true;
+                    Window.Close();
+                    return;
+                }
+                if (MessageBox.Show(Window, "The game is still running with your edits.\n\nKeep this launcher open (minimised is fine): it puts the original game files back when the game closes.\n\nClose anyway? The originals are then put back the next time you open the launcher.", "AP Mod Launcher", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) e.Cancel = true;
+            };
+            Window.Closed += (s, e) => { poll.Stop(); rotation.Stop(); if (overlay != null) { overlay.Dispose(); overlay = null; } };
+            poll.Tick += async (s, e) => {
+                bool now = Backend.GameRunning();
+                if (now != running) { running = now; UpdateState(); SyncOverlay(); }
+                if (!watching || busy) return;
+                if (now) { seen = true; goneTicks = 0; return; }
+                goneTicks++;
+                // closed for 10 seconds (a restarting game comes back sooner), or never appeared
+                if ((seen && goneTicks >= 5) || (!seen && (DateTime.Now - startedAt).TotalSeconds > 180)) await RestoreAfterGame();
+            };
+            rotation.Tick += (s, e) => NextBackground();
+
+            LoadBackgrounds();
+            if (!preview) Window.Loaded += async (s, e) => await Initialize();
+        }
+
+        // ------------------------------------------------------------------ start-up
+        async Task Initialize() {
+            busy = true; Busy(true); ready = false;
+            Message("PREPARING LAUNCHER", "Reading your edits and the game files…");
+            try {
+                gameOk = await UseGame(settings.Game) || await PickGame();
+                if (!gameOk) { Message("GAME FOLDER NEEDED", "Open Settings and choose the folder with AzurPromiliaJP.exe."); Dot("#F0A79F"); return; }
+                var state = await Backend.Run(new List<string> { "state" }, null);
+                Fill(state, true);
+                if (installed != null) {
+                    if (Backend.GameRunning()) { watching = true; seen = true; startedAt = DateTime.Now; }
+                    else {
+                        Message("RESTORING", "Putting back the original game files from the last session…");
+                        Fill(await Backend.Run(new List<string> { "restore" }, null), false);
+                    }
+                }
+                if (Backend.Text(state, "setup_needed") == "True" && !watching) {   // reads the original files
+                    Message("FIRST START", "Getting the game files and characters ready…");
+                    Fill(await Backend.Run(new List<string> { "setup" }, line => Window.Dispatcher.BeginInvoke(new Action(() => {
+                        if (line.StartsWith("Backgrounds ready", StringComparison.Ordinal)) { LoadBackgrounds(); tilesBuilt = false; Element<UniformGrid>("BackgroundChoices").Children.Clear(); }
+                        else Message("FIRST START", line + "   You can minimise the launcher meanwhile.");
+                    }))), false);
+                    LoadBackgrounds(); tilesBuilt = false; Element<UniformGrid>("BackgroundChoices").Children.Clear();
+                }
+                if (backgrounds.Length == 0) await LoadArt(false);
+                FillCharacters(await Backend.Run(new List<string> { "characters" }, null));
+            } catch (Exception error) {
+                problem = error.Message;
+                Message("SETUP NEEDED", error.Message); Dot("#F0A79F");
+            } finally { busy = false; Busy(false); ready = true; poll.Start(); UpdateState(); }
+        }
+
+        async Task<bool> UseGame(string folder) {
+            try {
+                var result = await Backend.Run(new List<string> { "check-game", "--file", folder }, null);
+                settings.Game = Backend.Text(result, "game"); Backend.Game = settings.Game; Save();
+                return true;
+            } catch (Exception) { return false; }
+        }
+
+        async Task<bool> PickGame() {
+            var picker = new Microsoft.Win32.OpenFileDialog { Title = "Choose the game: AzurPromiliaJP.exe in the AZUPRO_JP folder", Filter = "Azur Promilia|AzurPromiliaJP.exe", CheckFileExists = true };
+            if (Directory.Exists(settings.Game)) picker.InitialDirectory = settings.Game;
+            while (picker.ShowDialog(Window) == true) {
+                if (await UseGame(Path.GetDirectoryName(picker.FileName))) return true;
+                MessageBox.Show(Window, "That folder is not a complete Azur Promilia (JP) installation. Choose AzurPromiliaJP.exe in the AZUPRO_JP folder.", "Choose the game");
+            }
+            return false;
+        }
+
+        // For --preview: the same, synchronously.
+        public void LoadNow() {
+            Fill(Backend.RunNow(new List<string> { "state" }, null), true);
+            FillCharacters(Backend.RunNow(new List<string> { "characters" }, null));
+            gameOk = true; ready = true; UpdateState();
+        }
+
+        async Task Refresh(bool first) {
+            var state = await Backend.Run(new List<string> { "state" }, null);
+            problem = null;
+            Fill(state, first);
+        }
+
+        void Fill(Dictionary<string, object> state, bool first) {
+            Element<TextBox>("GamePath").Text = Backend.Text(state, "game");
+            Text("GameLabel", Backend.Text(state, "game"));
+            installed = state.ContainsKey("installed") ? state["installed"] as Dictionary<string, object> : null;
+            englishAvailable = Backend.Text(state, "english") == "True";
+            Toggle("EnglishToggle").IsEnabled = englishAvailable;
+            if (!englishAvailable) Text("EnglishNote", "Translation data not found in workspace\\english");
+            Element<ToggleButton>("EnglishToggle").ToolTip = Backend.Text(state, "credits");
+            var current = Selection();
+            if (first) {
+                if (!settings.Chosen && current != null) {   // the first time: what is installed now
+                    settings.Edits = Backend.List(current, "mods").Select(m => (string)m).ToArray();
+                    settings.English = Backend.Text(current, "english") == "True";
+                    settings.Remove = Backend.List(current, "remove").Select(m => (string)m).ToArray();
+                }
+                ticked = new HashSet<string>(settings.Edits);
+                syncing = true;
+                Toggle("EnglishToggle").IsChecked = settings.English;
+                Toggle("RemoveSkirts").IsChecked = settings.Remove.Contains("skirt");
+                Toggle("RemoveTails").IsChecked = settings.Remove.Contains("tail");
+                Toggle("Transparency").IsChecked = !settings.Remove.Contains("fade");
+                syncing = false;
+                settings.Chosen = true;
+            }
+            var list = Backend.List(state, "mods").OfType<Dictionary<string, object>>().Select(m => new Edit {
+                Name = Backend.Text(m, "name"), Summary = Backend.Text(m, "summary"), Character = Backend.Text(m, "character"), Id = Backend.Text(m, "id"), Source = Backend.Text(m, "source"),
+                Outfit = Backend.List(m, "outfit").Select(o => (string)o).ToArray(),
+                Modified = Double.Parse(Backend.Text(m, "mtime") == "" ? "0" : Backend.Text(m, "mtime"), CultureInfo.InvariantCulture)
+            }).ToList();
+            bool same = list.Count == edits.Count && list.Zip(edits, (a, b) => a.Name == b.Name && a.Summary == b.Summary && a.Source == b.Source && a.Modified == b.Modified).All(x => x);
+            if (!same || first) BuildEditRows(list);
+            UpdateState();
+        }
+
+        void BuildEditRows(List<Edit> list) {
+            var panel = Element<StackPanel>("EditList");
+            panel.Children.Clear(); edits.Clear();
+            ticked.IntersectWith(list.Select(e => e.Name));
+            if (list.Count == 0) {
+                panel.Children.Add(new TextBlock { Text = "No edits yet. Choose a character on the left and select Edit, then save your edit in the editor.", TextWrapping = TextWrapping.Wrap, Foreground = Brush("#93A6B3"), FontSize = 12, Margin = new Thickness(0, 12, 0, 0) });
+            }
+            foreach (var edit in list) {
+                var title = new TextBlock { Text = edit.Name, FontSize = 13, Foreground = Brush("#F0EEE6"), TextTrimming = TextTrimming.CharacterEllipsis };
+                var detail = new TextBlock { Text = (edit.Character != "" ? edit.Character + " · " : "") + edit.Summary, FontSize = 11, Foreground = Brush("#93A6B3"), TextTrimming = TextTrimming.CharacterEllipsis };
+                var texts = new StackPanel(); texts.Children.Add(title); texts.Children.Add(detail);
+                var content = new Grid();
+                content.ColumnDefinitions.Add(new ColumnDefinition());
+                content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                content.Children.Add(texts);
+                if (edit.Source != "") {
+                    var pencil = new Button { Style = (Style)Window.FindResource("IconButton"), Width = 30, Height = 28, ToolTip = "Open this edit in the editor",
+                        Content = new TextBlock { FontFamily = new FontFamily("Segoe MDL2 Assets"), Text = "", FontSize = 13, Foreground = Brush("#B9C9D2") } };
+                    string source = edit.Source;
+                    pencil.Click += async (s, e) => { e.Handled = true; await Run("OPENING THE EDITOR", new List<string> { "edit", "--file", source }, "EDITOR OPEN"); };
+                    Grid.SetColumn(pencil, 1);
+                    content.Children.Add(pencil);
+                }
+                var row = new ToggleButton { Style = (Style)Window.FindResource("Switch"), Content = content, Margin = new Thickness(0, 6, 0, 0), IsChecked = ticked.Contains(edit.Name), ToolTip = edit.Name + "\n" + edit.Summary };
+                var current = edit;
+                row.Checked += (s, e) => { if (syncing) return; ticked.Add(current.Name); OnePerOutfit(current); ShowCharacter(current.Id); UpdateState(); };
+                row.Unchecked += (s, e) => { if (syncing) return; ticked.Remove(current.Name); UpdateState(); };
+                edit.Row = row; edits.Add(edit); panel.Children.Add(row);
+            }
+        }
+
+        // Two edits of the same outfit cannot be loaded together: the newer choice wins.
+        void OnePerOutfit(Edit chosen) {
+            syncing = true;
+            foreach (var other in edits)
+                if (other != chosen && ticked.Contains(other.Name) && other.Outfit.Intersect(chosen.Outfit).Any()) { ticked.Remove(other.Name); other.Row.IsChecked = false; }
+            syncing = false;
+        }
+
+        void TickAll(bool on) {
+            ticked.Clear();
+            if (on) {
+                var taken = new HashSet<string>();
+                foreach (var edit in edits.OrderByDescending(e => e.Modified))
+                    if (!edit.Outfit.Any(taken.Contains)) { ticked.Add(edit.Name); foreach (var part in edit.Outfit) taken.Add(part); }
+            }
+            syncing = true;
+            foreach (var edit in edits) edit.Row.IsChecked = ticked.Contains(edit.Name);
+            syncing = false;
+            UpdateState();
+        }
+
+        void FillCharacters(Dictionary<string, object> data) {
+            var box = Element<ComboBox>("CharacterChoice");
+            box.Items.Clear();
+            ComboBoxItem select = null;
+            foreach (var c in Backend.List(data, "characters").OfType<Dictionary<string, object>>()) {
+                string id = Backend.Text(c, "id"), name = Backend.Text(c, "name"), skin = Backend.Text(c, "skin");
+                string label = (name == id ? "Character " + id : name) + "  ·  outfit " + skin.Substring(skin.LastIndexOf('_') + 1);
+                var item = new ComboBoxItem { Content = label, Tag = c, ToolTip = Backend.Text(c, "prepared") == "True" ? "Ready to edit" : "Prepared from the game files the first time (about a minute)" };
+                box.Items.Add(item);
+                if (settings.Character == id + "/" + skin) select = item;
+            }
+            if (box.Items.Count > 0) box.SelectedItem = select ?? box.Items[0];
+        }
+
+        // ------------------------------------------------------------------ state
+        Dictionary<string, object> Wanted() {
+            var remove = new List<string>();
+            if (Toggle("RemoveSkirts").IsChecked == true) remove.Add("skirt");
+            if (Toggle("RemoveTails").IsChecked == true) remove.Add("tail");
+            if (Toggle("Transparency").IsChecked != true) remove.Add("fade");
+            return new Dictionary<string, object> {
+                { "mods", edits.Where(e => ticked.Contains(e.Name)).Select(e => e.Name).ToList() },
+                { "english", englishAvailable && Toggle("EnglishToggle").IsChecked == true },
+                { "remove", remove }
+            };
+        }
+
+        Dictionary<string, object> Selection() {
+            object value;
+            return installed != null && installed.TryGetValue("selection", out value) ? value as Dictionary<string, object> : null;
+        }
+
+        void UpdateState() {
+            if (syncing) return;
+            int on = edits.Count(e => ticked.Contains(e.Name));
+            Text("EditsCount", edits.Count == 0 ? "" : on + " of " + edits.Count + " on");
+            string label = installed != null ? Backend.Text(installed, "label") : "";
+            Text("InstalledLabel", installed != null ? "Game files: patched (" + label + ")" : "Game files: original");
+            if (settings.Chosen && !preview) {
+                var want = Wanted();
+                settings.Edits = ((List<string>)want["mods"]).ToArray();
+                settings.English = Toggle("EnglishToggle").IsChecked == true;
+                settings.Remove = ((List<string>)want["remove"]).ToArray();
+                Save();
+            }
+            if (busy || !ready) return;
+            Element<Button>("PrimaryButton").IsEnabled = !running && gameOk;
+            Element<Button>("EditButton").IsEnabled = gameOk;
+            Text("PrimaryText", running ? "Running" : "Start");
+            Element<Button>("RestoreButton").IsEnabled = !running && installed != null;
+            if (running && watching) { Message("GAME RUNNING", "Your edits are active. Keep this window open: the original files go back when the game closes."); Dot("#A9D6C2"); }
+            else if (running) { Message("GAME RUNNING", "Started outside this launcher, so without your edits."); Dot("#D6C49C"); }
+            else if (!gameOk) { Message("GAME FOLDER NEEDED", "Open Settings and choose the folder with AzurPromiliaJP.exe."); Dot("#F0A79F"); }
+            else if (!String.IsNullOrEmpty(problem)) { Message("SOMETHING WENT WRONG", problem + "   Details: Settings > Launcher log."); Dot("#F0A79F"); }
+            else { Message("READY", "Your edits are added when you press Start and removed when the game closes."); Dot("#A9D6C2"); }
+        }
+
+        void Busy(bool value) {
+            Element<ProgressBar>("Activity").Visibility = value ? Visibility.Visible : Visibility.Hidden;
+            foreach (string name in new[] { "PrimaryButton", "EditButton", "RestoreButton", "BrowseGame", "AllEdits", "NoEdits", "ReloadArt" }) Element<Control>(name).IsEnabled = !value;
+            Element<FrameworkElement>("EditList").IsEnabled = !value;
+        }
+
+        // ------------------------------------------------------------------ actions
+        async Task Apply(bool start) {
+            if (busy) return;
+            if (Backend.GameRunning()) { running = true; UpdateState(); return; }
+            var want = Wanted();
+            var args = new List<string> { "apply" };
+            var mods = (List<string>)want["mods"];
+            if (mods.Count > 0) { args.Add("--mods"); args.AddRange(mods); }
+            if ((bool)want["english"]) args.Add("--english");
+            var remove = (List<string>)want["remove"];
+            if (remove.Count > 0) { args.Add("--remove"); args.AddRange(remove); }
+            if (start) args.Add("--launch");
+            if (await Run("STARTING", args, "GAME STARTED") && start) {
+                watching = true; seen = false; goneTicks = 0; startedAt = DateTime.Now;
+                Message("GAME STARTED", "Your edits are active. Keep this window open: the original files go back when the game closes.");
+            }
+        }
+
+        async Task EditCharacter() {
+            var item = Element<ComboBox>("CharacterChoice").SelectedItem as ComboBoxItem;
+            if (item == null || busy) return;
+            var c = (Dictionary<string, object>)item.Tag;
+            await Run("OPENING THE EDITOR", new List<string> { "edit", "--id", Backend.Text(c, "id"), "--skin", Backend.Text(c, "skin") }, "EDITOR OPEN");
+            ((Dictionary<string, object>)item.Tag)["prepared"] = "True";
+        }
+
+        async Task<bool> Run(string title, List<string> args, string done) {
+            busy = true; Busy(true); Message(title, "Please wait a moment…"); Dot("#D6C49C");
+            try {
+                var result = await Backend.Run(args, line => Window.Dispatcher.BeginInvoke(new Action(() => Message(title, line))));
+                busy = false; Busy(false);
+                if (result.ContainsKey("installed")) Fill(result, false);
+                else await Refresh(false);
+                Message(done, args[0] == "edit" ? "Save your edit in the editor; it appears in this list." : Element<TextBlock>("StatusMessage").Text);
+                if (args[0] != "edit" && args[0] != "apply") UpdateState();
+                return true;
+            } catch (Exception error) {
+                busy = false; Busy(false);
+                Message("ACTION NEEDED", error.Message); Dot("#F0A79F");
+                MessageBox.Show(Window, error.Message, "AP Mod Launcher", MessageBoxButton.OK, MessageBoxImage.Information);
+                return false;
+            }
+        }
+
+        // The overlay runs while the game does and the switch is on (it shows itself only while
+        // the game window is in front).
+        void SyncOverlay() {
+            if (preview) return;
+            bool want = settings.Overlay && running;
+            if (want && overlay == null) {
+                try { overlay = new PerformanceOverlay("AzurPromiliaJP"); overlay.Start(); }
+                catch (Exception error) { Backend.Log("overlay: " + error.Message); overlay = null; }
+            } else if (!want && overlay != null) { overlay.Dispose(); overlay = null; }
+        }
+
+        void UpdateFpsNote() {
+            bool allowed = FpsPermission.HasPermission();
+            Text("FpsNote", allowed ? "FPS is allowed on this PC."
+                : fpsGranted ? "Allowed. Sign out of Windows and back in (or restart the PC) for FPS to appear."
+                : "FPS needs Windows' permission to read frame timings, the same one the Xbox Game Bar asks for. Windows asks for admin approval once; sign out of Windows and back in afterwards.");
+            Element<Button>("AllowFps").Visibility = allowed || fpsGranted ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        async Task AllowFps() {
+            if (MessageBox.Show(Window, "FPS in the performance overlay needs Windows' permission to read frame timings.\n\nThis adds your Windows account to the built-in group \"Performance Log Users\", the same permission the Xbox Game Bar asks for to show FPS. Windows asks for admin approval. Nothing is installed and nothing touches the game.\n\nSign out of Windows and back in afterwards (or restart the PC).\n\nContinue?", "Allow FPS", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+            bool done = await Task.Run(() => FpsPermission.RequestGrant());
+            if (done) {
+                fpsGranted = true;
+                MessageBox.Show(Window, "Done. Sign out of Windows and back in (or restart the PC); after that the overlay shows FPS.", "Allow FPS", MessageBoxButton.OK, MessageBoxImage.Information);
+            } else MessageBox.Show(Window, "FPS was not allowed: the admin approval was cancelled or Windows refused it.", "Allow FPS", MessageBoxButton.OK, MessageBoxImage.Information);
+            UpdateFpsNote();
+        }
+
+        // The game is gone: put the original files back. On failure it stays watched and the
+        // poll tries again 10 seconds later, so nothing is reported as restored when it isn't.
+        async Task RestoreAfterGame() {
+            busy = true; Busy(true); Dot("#D6C49C");
+            Message("GAME CLOSED", "Putting back the original game files…");
+            try {
+                Fill(await Backend.Run(new List<string> { "restore" }, null), false);
+                watching = false;
+                Message("GAME CLOSED", "The original game files are back. Press Start to play again.");
+            } catch (Exception error) {
+                Backend.Log("restore after the game: " + error.Message);
+                seen = true; goneTicks = 0;
+                Message("NOT RESTORED YET", error.Message + "   Trying again in a few seconds: keep the launcher open.");
+                Dot("#F0A79F");
+            } finally { busy = false; Busy(false); if (!watching) UpdateState(); }
+        }
+
+        static void OpenFolder(string path) {
+            if (Directory.Exists(path)) Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+        }
+
+        public void ShowSettings(bool show) {
+            if (show) { BuildTiles(); UpdateFpsNote(); }
+            Element<Grid>("SettingsOverlay").Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            Element<Button>("PrimaryButton").IsDefault = !show;
+        }
+
+        void Save() { if (!preview) Backend.SaveSettings(settings); }
+        static Brush Brush(string colour) { return new SolidColorBrush((Color)ColorConverter.ConvertFromString(colour)); }
+
+        // ------------------------------------------------------------------ backgrounds
+        // workspace\launcher\backgrounds\<id>_<Name>.jpg, saved from the game by `launcher_api art`.
+        static string ArtFolder { get { return Path.Combine(Backend.Workspace, "launcher", "backgrounds"); } }
+
+        void LoadBackgrounds() {
+            backgrounds = Directory.Exists(ArtFolder) ? Directory.GetFiles(ArtFolder, "*.jpg").OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToArray() : new string[0];
+            var enabled = Enabled();
+            if (enabled.Length == 0) return;
+            int first = preview ? Array.FindIndex(enabled, f => Path.GetFileName(f).StartsWith("108001_", StringComparison.Ordinal)) : settings.Background % enabled.Length;
+            if (first < 0) first = 0;
+            settings.Background = (first + 1) % enabled.Length; Save();
+            shownBackground = enabled[first];
+            Element<Image>("Artwork").Source = Picture(shownBackground, 0);
+            UpdateRotation();
+        }
+
+        async Task LoadArt(bool rebuild) {
+            if (rebuild) { busy = true; Busy(true); }
+            try {
+                Message("GETTING BACKGROUNDS", "Saving character art from your game files…");
+                await Backend.Run(new List<string> { "art" }, null);
+                LoadBackgrounds();
+                tilesBuilt = false; Element<UniformGrid>("BackgroundChoices").Children.Clear();
+                if (Element<Grid>("SettingsOverlay").Visibility == Visibility.Visible) BuildTiles();
+            } catch (Exception error) { Backend.Log("backgrounds: " + error.Message); }
+            finally { if (rebuild) { busy = false; Busy(false); UpdateState(); } }
+        }
+
+        static ImageSource Picture(string path, int width) {
+            var image = new BitmapImage(); image.BeginInit(); image.CacheOption = BitmapCacheOption.OnLoad;
+            if (width > 0) image.DecodePixelWidth = width;
+            image.UriSource = new Uri(path); image.EndInit(); image.Freeze(); return image;
+        }
+        static string ArtKey(string path) { return Path.GetFileNameWithoutExtension(path); }
+        static string Label(string path) {
+            string name = ArtKey(path); int cut = name.IndexOf('_');
+            if (cut > 0 && name.Substring(0, cut).All(Char.IsDigit)) name = name.Substring(cut + 1);
+            return name.Replace('_', ' ');
+        }
+        string[] Enabled() {
+            var on = backgrounds.Where(b => Array.IndexOf(settings.DisabledBackgrounds, ArtKey(b)) < 0).ToArray();
+            return on.Length > 0 ? on : backgrounds;
+        }
+        void UpdateRotation() { if (!preview && Enabled().Length > 1) rotation.Start(); else rotation.Stop(); }
+
+        void ShowBackground(string next) {
+            if (next == null || next == shownBackground) return;
+            var current = Element<Image>("Artwork"); var fading = Element<Image>("ArtworkFading");
+            shownBackground = next;
+            fading.Source = current.Source;
+            current.Source = Picture(next, 0);
+            fading.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(1, 0, TimeSpan.FromSeconds(1.6)) { EasingFunction = new SineEase() });
+        }
+        void NextBackground() {
+            var enabled = Enabled();
+            if (enabled.Length > 0) ShowBackground(enabled[(Array.IndexOf(enabled, shownBackground) + 1) % enabled.Length]);
+        }
+        // The character of the edit (or outfit) just chosen, when that setting is on.
+        void ShowCharacter(string id) {
+            if (!settings.Follow || String.IsNullOrEmpty(id)) return;
+            var match = backgrounds.FirstOrDefault(b => Path.GetFileName(b).StartsWith(id + "_", StringComparison.Ordinal));
+            if (match != null) { ShowBackground(match); if (rotation.IsEnabled) { rotation.Stop(); rotation.Start(); } }
+        }
+
+        void BuildTiles() {
+            if (tilesBuilt) return;
+            tilesBuilt = true;
+            var panel = Element<UniformGrid>("BackgroundChoices");
+            bool any = backgrounds.Length > 0;
+            foreach (string name in new[] { "BackgroundHeader", "BackgroundChoices", "FollowToggle" }) Element<FrameworkElement>(name).Visibility = any ? Visibility.Visible : Visibility.Collapsed;
+            foreach (string path in backgrounds) {
+                string key = ArtKey(path), file = path;
+                var tile = new ToggleButton { Content = Label(path), Style = (Style)Window.FindResource("BackgroundTile"), Tag = path, ToolTip = Label(path), Background = new ImageBrush(Picture(path, 240)) { Stretch = Stretch.UniformToFill } };
+                tile.Checked += (s, e) => {
+                    if (syncing) return;
+                    settings.DisabledBackgrounds = settings.DisabledBackgrounds.Where(o => o != key).ToArray();
+                    Save(); UpdateRotation(); SyncTiles();
+                };
+                tile.Unchecked += (s, e) => {
+                    if (syncing) return;
+                    var enabled = Enabled();
+                    if (enabled.Length == 1 && enabled[0] == file) { SyncTiles(); return; }
+                    settings.DisabledBackgrounds = settings.DisabledBackgrounds.Concat(new[] { key }).Distinct().ToArray();
+                    Save(); UpdateRotation(); SyncTiles();
+                    if (shownBackground == file) NextBackground();
+                };
+                panel.Children.Add(tile);
+            }
+            SyncTiles();
+        }
+        void SyncTiles() {
+            var enabled = Enabled();
+            Text("BackgroundCount", enabled.Length + " of " + backgrounds.Length + " on");
+            Element<Button>("AllBackgrounds").Visibility = enabled.Length == backgrounds.Length ? Visibility.Collapsed : Visibility.Visible;
+            syncing = true;
+            try { foreach (var tile in Element<UniformGrid>("BackgroundChoices").Children.OfType<ToggleButton>()) tile.IsChecked = Array.IndexOf(enabled, (string)tile.Tag) >= 0; }
+            finally { syncing = false; }
+        }
+    }
+}

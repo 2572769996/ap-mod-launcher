@@ -1,0 +1,77 @@
+import json
+from pathlib import Path
+
+from ap_modding.launcher_api import library_outfits, mod_info
+
+
+def test_mod_info_names_character_and_changes(tmp_path: Path):
+    blend = tmp_path / "chars" / "Terara (108001)" / "terara_04_cloth_014.blend"
+    blend.parent.mkdir(parents=True)
+    blend.write_bytes(b"")
+    mod = tmp_path / "mods" / "buff"
+    mod.mkdir(parents=True)
+    (mod / "mod.json").write_text(
+        json.dumps(
+            {
+                "parts": [
+                    "Assets/X/ast_1_04_cloth_014_lod0.asset",
+                    "Assets/X/ast_1_04_hair_006_lod0.asset",
+                ],
+                "edits": [{"action": "shape", "mesh": "mesh_cloth"}],
+                "jiggle": [{}],
+                "skirt_length": 0.8,
+                "remove_tail": True,
+                "source_blend": str(blend),
+            }
+        ),
+        encoding="utf-8",
+    )
+    info = mod_info(mod, library_outfits(tmp_path / "chars"))
+    assert info["character"] == "Terara" and info["id"] == "108001"
+    assert info["outfit"] == ["Assets/X/ast_1_04_cloth_014_lod0.asset"]
+    assert info["summary"] == "body shape, jiggle, skirt 0.80, no tail"
+    assert info["source"] == str(blend)
+
+
+def test_mod_info_survives_a_broken_manifest(tmp_path: Path):
+    mod = tmp_path / "broken"
+    mod.mkdir()
+    (mod / "mod.json").write_text("{", encoding="utf-8")
+    info = mod_info(mod, {})
+    assert info["outfit"] == [] and "unreadable" in info["summary"] and info["source"] == ""
+
+
+def test_a_missing_or_empty_catalog_is_not_created_or_trusted(tmp_path: Path):
+    import pytest
+
+    from ap_modding.catalog import Catalog
+
+    missing = tmp_path / "catalog.sqlite"
+    with pytest.raises(FileNotFoundError):
+        Catalog(missing)
+    assert not missing.exists()  # sqlite would have made an empty file here
+    missing.write_bytes(b"")
+    with pytest.raises(FileNotFoundError):
+        Catalog(missing)
+
+
+def test_a_build_from_an_older_version_is_not_reused(tmp_path: Path):
+    from ap_modding import selection
+    from ap_modding.launcher_api import _staged_selection
+
+    plan = {"files": [], "selection": {"mods": [], "english": True, "remove": ["fade"]}}
+    (tmp_path / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    want = {"mods": [], "english": True, "remove": ["fade"], "builder": selection.BUILDER}
+    assert _staged_selection(tmp_path, []) != want  # made before builder versions existed
+    plan["selection"]["builder"] = selection.BUILDER
+    (tmp_path / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    assert _staged_selection(tmp_path, []) == want
+
+
+def test_half_saved_edit_folders_are_not_listed(tmp_path: Path):
+    from ap_modding.selection import list_mods
+
+    for name in ("maple_buffed", "maple_buffed.old", "maple_buffed.saving", "terara.v2"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "mod.json").write_text("{}", encoding="utf-8")
+    assert [p.name for p in list_mods(tmp_path)] == ["maple_buffed", "terara.v2"]

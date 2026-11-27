@@ -1,0 +1,29 @@
+"""Bake the game's walk animation into a character .blend so it plays right after opening.
+
+Run headless:
+  blender --background --factory-startup CHAR.blend --python blender/bake_walk.py
+      -- ap_mod_tools.py [MOTION]
+"""
+
+import importlib.util
+import sys
+
+import bpy
+
+args = sys.argv[sys.argv.index("--") + 1 :]
+spec = importlib.util.spec_from_file_location("ap_mod_tools", args[0])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod.register()
+motion = args[1] if len(args) > 1 else "Walk"
+bpy.context.preferences.filepaths.save_version = 0
+scene = bpy.context.scene
+count = mod.autoload_motions(reload=True)
+if motion not in mod._motions:
+    print(f"AP FAILED no {motion} animation in {bpy.path.abspath(scene.ap_motion_dir)}")
+    sys.exit(1)
+scene.ap_motion = motion
+bpy.ops.ap.preview_motion()
+scene.frame_set(1)
+bpy.ops.wm.save_mainfile()
+print(f"AP {motion} baked ({scene.frame_end} frames, {count} animations available)")
