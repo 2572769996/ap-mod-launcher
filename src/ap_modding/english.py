@@ -1,15 +1,21 @@
 """Optional English layer: the community English patch (translations by acedus and phist_,
 asset-replacer approach by acedus), ported from its Rust patcher (repack.rs) so it can be
-toggled together with model mods.
+toggled together with model mods. The game keeps its Japanese text in three places:
 
-- The game's text lives in one VStringPool file in raw_base_package (an MMap container:
-  AES-wrapped key block, then a per-4 KB XOR stream). The pool is decrypted, every string
-  that has a translation is replaced (strings may change length: the offset table and
-  records are rebuilt), re-encrypted with the file's own key block, and the raw_base
-  catalog entry is updated.
-- A few UI texts live in one prebuilt Unity pack (static/files.txt), swapped whole. The
-  default catalog's checksums for it are updated when its bundle layout is unchanged.
-Data files are read from the extracted patch folder (workspace/english by default).
+- Game text (dialogue, quests, items, skills ...): one VStringPool file in raw_base_package
+  (an MMap container: AES-wrapped key block, then a per-4 KB XOR stream). The pool is
+  decrypted, every string that has a translation is replaced (strings may change length:
+  the offset table and records are rebuilt), re-encrypted with the file's own key block,
+  and the raw_base catalog entry is updated. Lines are matched by their Japanese text, so
+  the translation fits later game versions too; a line whose numbers changed in an update
+  reuses the translation of the same line (same numbers in the same order in both).
+- Menu and button labels: one key -> text table in a UI bundle. Its entries are replaced
+  by key, and the bundle is re-encrypted and spliced into its pack with the catalog
+  updated, as for a model mod (whichever pack holds the table after an update).
+- Start-up messages (loading, download and error dialogs): a CSV TextAsset in
+  resources.assets. Its Japanese column gets the game's own English where the CSV has
+  one, else phist_'s. Only that one object changes; the rest of the file stays the same.
+Data files are read from the English folder (english/ next to the program).
 """
 
 from __future__ import annotations
@@ -25,10 +31,17 @@ from ap_modding.catalog import current_manifest
 from ap_modding.installation import GameInstall
 from ap_modding.installer import original_path
 from ap_modding.mmap_container import decode_mmap_bytes, xor_mmap_in_place
+from ap_modding.patchset import rebuild_bundles
 from ap_modding.yoo_manifest import Manifest
 
 NULL_LEN = 0xFFFFFFFF
 OWNER = "English"
+# The curated patch first; the extra file only fills lines the curated patch does not have.
+TEXT_FILES = ("strings.translatable.jsonl", "strings.extra.jsonl")
+UI_TEXT = "Assets/ResourcesLang/jp/UI/StaticText/ast_staticTextKeyConfig.asset"
+STARTUP_TEXT = "builtInLangString"  # TextAsset in resources.assets
+NUMBER = re.compile(rb"\d+(?:\.\d+)?")
+FORMAT_CODE = re.compile(r"\{[^{}]*\}|%[-+0-9.]*[sdfi]")
 
 
 class StringPool:
@@ -96,24 +109,58 @@ class StringPool:
         )
 
 
-def load_translation(path: Path) -> dict[bytes, bytes]:
+def load_translation(english_dir: Path) -> dict[bytes, bytes]:
+    """Japanese -> English for the game text, from every text file there is."""
     table = {}
-    with path.open(encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                entry = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            jp, en = entry.get("jp", ""), entry.get("en", "")
-            if en and en != jp:
-                table[jp.encode()] = en.encode()
+    for name in TEXT_FILES:
+        path = Path(english_dir) / name
+        if not path.exists():
+            continue
+        with path.open(encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                jp, en = entry.get("jp", ""), entry.get("en", "")
+                if en and en != jp:
+                    table.setdefault(jp.encode(), en.encode())
     return table
 
 
-def apply_english(install: GameInstall, english_dir: Path, patch, log=print) -> dict:
+def number_templates(table: dict[bytes, bytes]) -> dict[bytes, bytes]:
+    """Japanese with its numbers blanked -> English blanked the same way, from lines whose
+    English has the same numbers in the same order (only where that English is unique)."""
+    found: dict[bytes, set[bytes]] = {}
+    for jp, en in table.items():
+        numbers = NUMBER.findall(jp)
+        if numbers and b"\0" not in jp and numbers == NUMBER.findall(en):
+            found.setdefault(NUMBER.sub(b"\0", jp), set()).add(NUMBER.sub(b"\0", en))
+    return {jp: ens.pop() for jp, ens in found.items() if len(ens) == 1}
+
+
+def translate(raw: bytes, table: dict, templates: dict) -> tuple[bytes | None, bool]:
+    """English for one game string (None: no translation); True if reused by numbers."""
+    en = table.get(raw)
+    if en is not None:
+        return en, False
+    core = raw.strip()
+    if core and core != raw and core in table:  # the game's spaces or breaks around the text
+        start = raw.index(core)
+        return raw[:start] + table[core].strip() + raw[start + len(core) :], False
+    if templates and b"\0" not in raw and NUMBER.search(raw):
+        english = templates.get(NUMBER.sub(b"\0", raw))
+        if english is not None:
+            numbers = iter(NUMBER.findall(raw))
+            return re.sub(b"\0", lambda _: next(numbers), english), True
+    return None, False
+
+
+def apply_english(install: GameInstall, english_dir: Path, patch, log=print, loader=None) -> dict:
+    """Game text, plus menu labels (needs the asset loader) and start-up messages."""
     english_dir = Path(english_dir)
     pool_path = find_pool(install, english_dir)
     if pool_path is None:
@@ -123,39 +170,198 @@ def apply_english(install: GameInstall, english_dir: Path, patch, log=print) -> 
     base = decoded.content_start
     plain = bytes(decoded.content)
     pool = StringPool(plain, base)
-    table = load_translation(english_dir / "strings.translatable.jsonl")
-    edits = {}
+    table = load_translation(english_dir)
+    templates = number_templates(table)
+    edits, by_number = {}, 0
     for i in range(pool.n):
         raw = pool.raw(i)
-        if raw and raw in table:
-            edits[i] = table[raw]
+        if raw:
+            en, reused = translate(raw, table, templates)
+            if en is not None and en != raw:
+                edits[i] = en
+                by_number += reused
     new_plain = pool.rebuild(edits)
     StringPool(new_plain, base)  # must parse again
     buf = bytearray(pool_bytes[:base]) + bytearray(new_plain)
     xor_mmap_in_place(buf, base, decoded_key(pool_bytes))
     raw_manifest = current_manifest_for(install, "raw-base")
     patch.splice(raw_manifest, pool_path, {0: bytes(buf)}, owner=OWNER)
-    log(f"English: {len(edits)} of {pool.n} game strings translated")
-    # prebuilt UI pack(s)
-    swapped = 0
-    files_txt = english_dir / "files.txt"
-    for line in files_txt.read_text(encoding="utf-8").splitlines():
-        if not line.strip():
+    reused = f" ({by_number} with other numbers than the translated line)" if by_number else ""
+    log(f"English: {len(edits)} of {pool.n} game strings translated{reused}")
+    menus = apply_ui_text(loader, english_dir, patch, log) if loader is not None else 0
+    startup = apply_startup_text(install, english_dir, patch, log)
+    return {"strings": len(edits), "by_number": by_number, "menus": menus, "startup": startup}
+
+
+def format_codes(text: str) -> list[str]:
+    """The {0} / %s style codes the game fills in: a translation must keep exactly these."""
+    return sorted(FORMAT_CODE.findall(text))
+
+
+def apply_ui_text(loader, english_dir: Path, patch, log=print) -> int:
+    """Menu and button labels, replaced by key in the game's UI text table."""
+    path = Path(english_dir) / "ui_text.json"
+    if not path.exists():
+        return 0
+    english = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        objects = loader.objects_at(UI_TEXT, "MonoBehaviour")
+    except KeyError:
+        objects = []
+    table = next((o for o in objects if o.tree().get("m_Name") == Path(UI_TEXT).stem), None)
+    if table is None:
+        log("English: menu texts skipped (not found in this client)")
+        return 0
+    tree = table.tree()
+    changed = 0
+    for entry in tree.get("list", []):
+        en = english.get(entry.get("key"))
+        if en and en != entry["value"] and format_codes(en) == format_codes(entry["value"]):
+            entry["value"] = en
+            changed += 1
+    if changed:
+        table.reader.save_typetree(tree)
+        ref = loader.ref_of(table.sfile)
+        data = rebuild_bundles(loader, [ref])[ref]
+        install = loader.install
+        patch.splice(current_manifest(install), ref.file(install), {ref.offset: data}, owner=OWNER)
+    log(f"English: {changed} menu and button texts translated")
+    return changed
+
+
+def apply_startup_text(install: GameInstall, english_dir: Path, patch, log=print) -> int:
+    """Start-up messages: the Japanese column of the game's start-up text CSV in English."""
+    path = Path(english_dir) / "startup_text.json"
+    target = install.data_dir / "resources.assets"
+    if not path.exists() or not target.exists():
+        return 0
+    data = original_path(install, target).read_bytes()
+    found = find_text_asset(data, STARTUP_TEXT)
+    if found is None:
+        log("English: start-up messages skipped (not found in this client)")
+        return 0
+    path_id, start, size, script = found
+    english = json.loads(path.read_text(encoding="utf-8"))
+    text, count = startup_english(script.decode("utf-8"), english)
+    if count:
+        new_object = text_asset_bytes(STARTUP_TEXT.encode(), text.encode("utf-8"))
+        patch.replace(target, replace_object(data, path_id, start, size, new_object), OWNER)
+    log(f"English: {count} start-up messages translated")
+    return count
+
+
+def startup_english(text: str, english: dict[str, str]) -> tuple[str, int]:
+    """The start-up CSV with its Japanese column in English: the CSV's own English column
+    where it has one, else `english` (by key). Every other field keeps its exact text."""
+    records = _csv_records(text)
+    if not records:
+        return text, 0
+    head = [_csv_value(text[a:b]).lstrip("﻿") for a, b in records[0]]
+    if not {"key", "en", "jp"} <= set(head):
+        return text, 0
+    k, e, j = head.index("key"), head.index("en"), head.index("jp")
+    out, last, count = [], 0, 0
+    for fields in records[1:]:
+        if len(fields) <= max(k, e, j):
             continue
-        under, name = line.strip().split("\t")
-        target = install.data_dir / under
-        if not target.exists():
-            log(f"English: skipped {name} (not in this client)")
+        jp = _csv_value(text[slice(*fields[j])])
+        en = _csv_value(text[slice(*fields[e])])
+        if not en.strip():
+            en = english.get(_csv_value(text[slice(*fields[k])]), "")
+        if not jp.strip() or not en.strip() or en == jp or format_codes(en) != format_codes(jp):
             continue
-        if not (english_dir / name).exists():
-            log(f"English: skipped {name} (not included)")
-            continue
-        new = (english_dir / name).read_bytes()
-        if not _swap_with_catalog(install, patch, target, new):
-            patch.replace(target, new, owner=OWNER)
-        swapped += 1
-    log(f"English: {swapped} UI file(s) replaced")
-    return {"strings": len(edits), "ui_files": swapped}
+        a, b = fields[j]
+        out += [text[last:a], _csv_field(en)]
+        last = b
+        count += 1
+    out.append(text[last:])
+    return "".join(out), count
+
+
+def _csv_records(text: str) -> list[list[tuple[int, int]]]:
+    """Records of a CSV text as (start, end) spans of each raw field (quotes included)."""
+    records, fields, start, quoted = [], [], 0, False
+    for i, c in enumerate(text):
+        if c == '"':
+            quoted = not quoted  # a doubled "" inside quotes toggles twice
+        elif not quoted and c == ",":
+            fields.append((start, i))
+            start = i + 1
+        elif not quoted and c == "\n":
+            end = i - 1 if i > start and text[i - 1] == "\r" else i
+            fields.append((start, end))
+            records.append(fields)
+            fields, start = [], i + 1
+    if start < len(text) or fields:
+        fields.append((start, len(text)))
+        records.append(fields)
+    return records
+
+
+def _csv_value(raw: str) -> str:
+    if len(raw) >= 2 and raw[0] == raw[-1] == '"':
+        return raw[1:-1].replace('""', '"')
+    return raw
+
+
+def _csv_field(value: str) -> str:
+    if any(c in value for c in ',"\r\n '):
+        return '"' + value.replace('"', '""') + '"'
+    return value
+
+
+def _string(data: bytes) -> bytes:
+    """A serialized Unity string: length, bytes, padding to 4."""
+    return struct.pack("<i", len(data)) + data + bytes(-len(data) % 4)
+
+
+def text_asset_bytes(name: bytes, script: bytes) -> bytes:
+    return _string(name) + _string(script)
+
+
+def find_text_asset(data: bytes, name: str) -> tuple[int, int, int, bytes] | None:
+    """(path id, data start, data size, text) of a TextAsset in a serialized file."""
+    import UnityPy
+
+    env = UnityPy.load(data)
+    for sfile in env.files.values():
+        for obj in getattr(sfile, "objects", {}).values():
+            if obj.type.name != "TextAsset":
+                continue
+            raw = obj.get_raw_data()
+            n = struct.unpack_from("<i", raw)[0]
+            if raw[4 : 4 + n] != name.encode():
+                continue
+            at = 4 + n + (-n % 4)
+            m = struct.unpack_from("<i", raw, at)[0]
+            script = raw[at + 4 : at + 4 + m]
+            if text_asset_bytes(name.encode(), script) != raw:
+                return None  # a layout this code does not know: leave the file alone
+            return obj.path_id, obj.byte_start, obj.byte_size, script
+    return None
+
+
+def replace_object(data: bytes, path_id: int, start: int, size: int, new: bytes) -> bytes:
+    """A Unity serialized file (format 22+, little-endian metadata) with one object's data
+    replaced: written in place when it fits, else appended at the end. Only that object's
+    entry in the object table and the header's file size change."""
+    version = struct.unpack_from(">I", data, 8)[0]
+    file_size, data_offset = struct.unpack_from(">QQ", data, 24)
+    if version < 22 or data[16] != 0 or file_size != len(data):
+        raise ValueError("not a serialized file this code knows")
+    entry = struct.pack("<qqI", path_id, start - data_offset, size)
+    at = data.find(entry, 48, data_offset)
+    if at < 0 or data.find(entry, at + 1, data_offset) >= 0:
+        raise ValueError(f"object {path_id} not found in the object table")
+    out = bytearray(data)
+    if len(new) <= size:
+        out[start : start + size] = new + bytes(size - len(new))
+    else:
+        start = -(-len(out) // 8) * 8
+        out += bytes(start - len(out)) + new
+    struct.pack_into("<qI", out, at + 8, start - data_offset, len(new))
+    struct.pack_into(">Q", out, 24, len(out))
+    return bytes(out)
 
 
 def decoded_key(container: bytes) -> bytes:
@@ -170,25 +376,6 @@ def current_manifest_for(install: GameInstall, package: str) -> Path:
     if not manifests:
         raise FileNotFoundError(f"no {package} catalog in the client cache")
     return manifests[-1]
-
-
-def _swap_with_catalog(install: GameInstall, patch, target: Path, new: bytes) -> bool:
-    """Swap a whole pack and keep its catalog checksums true when the layout matches."""
-    if "default_package" not in target.as_posix():
-        return False
-    manifest_path = current_manifest(install)
-    parsed = Manifest.parse(patch.manifest(manifest_path))
-    try:
-        rows = parsed.bundles_in_pack(parsed.pack_index(target.stem))
-    except KeyError:
-        return False
-    if sum(size for _, size, _ in rows) != len(new):
-        return False
-    if any(not new.startswith(b"UnityFS\0", off) for off, _, _ in rows):
-        return False
-    replacements = {off: new[off : off + size] for off, size, _ in rows}
-    patch.splice(manifest_path, target, replacements, owner=OWNER)
-    return True
 
 
 def find_pool(install: GameInstall, english_dir: Path) -> Path | None:

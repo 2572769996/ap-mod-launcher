@@ -38,4 +38,3 @@ def summarize_bundle(bundle_path: str | Path, metadata_path: str | Path) -> dict
         "objects": sum(object_types.values()),
         "object_types": dict(sorted(object_types.items())),
     }
-

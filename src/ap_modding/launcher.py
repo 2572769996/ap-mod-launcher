@@ -70,7 +70,7 @@ class Launcher:
         check.pack(anchor="w", padx=8, pady=4)
         if not have_english:
             check.state(["disabled"])
-            ttk.Label(tr_box, text="English data not found in workspace\\english").pack(
+            ttk.Label(tr_box, text="English data not found in the english folder").pack(
                 anchor="w", padx=8
             )
 

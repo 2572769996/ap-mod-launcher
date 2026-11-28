@@ -26,9 +26,10 @@ Python (python)
   helper (fmod_toolkit) is replaced by a small stand-in: the FMOD library it loads is
   not included (these tools never export audio).
 
-English translation (workspace\english)
-  acedus (acedy): translations and the asset replacer approach.
-  phist_ (ph1st): translations and the GTHud HUD translation tool (MIT).
+English translation (english)
+  acedus (acedy): translations, the menu and button texts and the asset replacer approach.
+  phist_ (ph1st): translations, the start-up messages and the GTHud HUD translation tool
+  (MIT).
   Curated combination of their published work; all credit goes to them.
 
 Game content

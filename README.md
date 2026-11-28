@@ -21,10 +21,11 @@ built from your own installed game.
 - **Character editor**: body sliders, skirt length, skirt and tail removal, jiggle
   physics with the game's own animations as a preview, and presets to reuse a look.
   Right mouse drag rotates, left mouse drag pans, the wheel zooms.
-- **English translation**: the community translation by acedus and phist_, applied as a
-  file patch.
-- **Character Transparency** switch: the characters you can edit stay visible when the
-  camera looks up at them.
+- **English translation**: the community translation by acedus and phist_ of the game
+  text, the menus and buttons and the start-up messages, applied as a file patch. Lines a
+  game update adds stay Japanese until they are translated.
+- **Character Transparency** switch: all characters stay visible when the camera looks up
+  at them, including characters that are not available in the editor yet.
 - **Performance overlay** (off by default): FPS, CPU and GPU load and temperature in a
   corner of the game window. Anti-cheat software (ACE) might detect it: see below.
 
@@ -39,8 +40,9 @@ built from your own installed game.
    **Start**. Keep the launcher open (minimised is fine) while you play: when the game
    closes it puts the original files back.
 
-Only the characters listed under "Edit a character" can be edited; the others are not
-supported.
+Only the characters listed under "Edit a character" can be edited. Editing works on the
+adult-sized body models the game builds its characters on: what decides is the size of a
+character's body model, not the figure. Character Transparency applies to every character.
 
 ## Game updates
 
@@ -74,7 +76,7 @@ Windows, [uv](https://docs.astral.sh/uv/), Blender 5.3:
 uv sync --extra dev
 uv run pytest                                           # the tests
 powershell -ExecutionPolicy Bypass -File launcher\build.ps1   # AP Mod Launcher.exe
-uv run python tools\build_release.py --version 0.9.7    # the release zip in dist\
+uv run python tools\build_release.py --version 0.9.9    # the release zip in dist\
 ```
 
 `AP Mod Launcher.bat` builds and starts the launcher from a source checkout. How the tools

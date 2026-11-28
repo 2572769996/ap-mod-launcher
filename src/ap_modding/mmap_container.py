@@ -9,10 +9,7 @@ from pathlib import Path
 import numpy as np
 from Crypto.Cipher import AES
 
-AES_KEY = bytes.fromhex(
-    "c622794f63860f3c6e18132e2f08892a"
-    "ff235ae89110595c1f1e3092c81cf297"
-)
+AES_KEY = bytes.fromhex("c622794f63860f3c6e18132e2f08892aff235ae89110595c1f1e3092c81cf297")
 AES_IV = bytes.fromhex("9774562a1898c9f71b4a3a0af29edfeb")
 
 
@@ -71,4 +68,3 @@ def decode_mmap_bytes(raw: bytes, source: Path | None = None) -> MMapContents:
 def open_mmap(path: str | Path) -> MMapContents:
     source = Path(path).expanduser().resolve()
     return decode_mmap_bytes(source.read_bytes(), source)
-

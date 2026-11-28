@@ -7,6 +7,7 @@ from ap_modding.modbuild import (
     ModBuilder,
     VertexLayout,
     crc_signed,
+    local_spring_template,
     rotate_between,
     set_spring_fields,
     transfer,
@@ -89,6 +90,32 @@ def test_spring_fields_follow_paths_and_clamp() -> None:
         set_spring_fields(csd, {"wobble": 1.0})
 
 
+def test_foreign_spring_template_uses_local_bundle_references() -> None:
+    local = {
+        "m_GameObject": {"m_FileID": 0, "m_PathID": 0},
+        "m_Enabled": 1,
+        "m_Script": {"m_FileID": 2, "m_PathID": 17},
+        "magicClothType": 1,
+        "clothType": 1,
+        "clothSerializeData": {"clothType": 1},
+    }
+    spring = {
+        "m_GameObject": {"m_FileID": 3, "m_PathID": 99},
+        "m_Enabled": 0,
+        "m_Script": {"m_FileID": 4, "m_PathID": 23},
+        "magicClothType": 1,
+        "clothType": 10,
+        "clothSerializeData": {"clothType": 10, "springConstraint": {"useSpring": 1}},
+    }
+    result = local_spring_template(local, spring)
+    assert result["m_Script"] == local["m_Script"]
+    assert result["m_GameObject"] == local["m_GameObject"]
+    assert result["m_Enabled"] == 1
+    assert result["clothType"] == result["clothSerializeData"]["clothType"] == 10
+    assert result["clothSerializeData"]["springConstraint"] == {"useSpring": 1}
+    assert spring["m_Script"] == {"m_FileID": 4, "m_PathID": 23}  # not mutated
+
+
 def test_vertical_axis_picks_the_local_axis_closest_to_up() -> None:
     hips = np.array([[0.0, 0, -1], [-1.0, 0, 0], [0.0, 1, 0]])  # local X points down
     assert vertical_axis(hips) == 0
@@ -116,8 +143,8 @@ def test_format_3_physics_is_per_part() -> None:
 
 
 def test_every_named_part_must_be_a_supported_body_type() -> None:
-    supported = "Assets/ResourcesAssets/Character/Part/ast_1_04_cloth_014_lod0.asset"
-    other = "Assets/ResourcesAssets/Character/Part/ast_1_02_cloth_001_lod0.asset"
+    supported = "Assets/ResourcesAssets/Character/Part/ast_1_03_cloth_005_lod0.asset"
+    other = "Assets/ResourcesAssets/Character/Part/ast_1_99_cloth_001_lod0.asset"
     _builder({"parts": [supported], "edits": [{"part": supported}]}).validate()
     for mod in (
         {"parts": [other], "edits": []},
@@ -173,83 +200,29 @@ def test_skirt_bones_scale_below_the_first_skirt_bone() -> None:
     assert scaled == {crc_signed("LeftClothSkirtA02"), crc_signed("LeftClothSkirtA03")}
 
 
-def test_lock_fade_switches_off_only_the_fade():
-    from ap_modding.modbuild import lock_fade
+def test_camera_fade_is_disabled_globally_without_disabling_collision() -> None:
+    from ap_modding.modbuild import disable_camera_fade
 
-    material = {
-        "m_Name": "mat_04_cloth_014_lod0",
-        "m_ValidKeywords": ["_FADE_ON", "_MATCAP_ON"],
-        "m_InvalidKeywords": ["_FADE_ON_MASK", "_TOGGLE"],
-        "m_SavedProperties": {"m_Floats": [("_FadeAlpha", 1.0), ("_IsLockFadeEnable", 0.0)]},
+    settings = {
+        "m_Enabled": 1,
+        "applyCollision": 1,
+        "void_distance": 0.85,
+        "hide_distance": 0.3,
+        "void_start_angle": -48.0,
+        "void_max_angle": -58.0,
+        "void_npc_distance": 2.0,
+        "void_npc_radius": 3.5,
+        "void_npc_angle": -50.0,
+        "voidNpcRadius": 4.0,
+        "void_start_angle_mount": -58.0,
+        "void_max_angle_mount": -70.0,
     }
-    lock_fade(material)
-    assert material["m_ValidKeywords"] == ["_MATCAP_ON"]
-    assert material["m_InvalidKeywords"] == ["_TOGGLE"]
-    floats = dict(material["m_SavedProperties"]["m_Floats"])
-    assert floats == {"_FadeAlpha": 1.0, "_IsLockFadeEnable": 1.0}
-    bare = {"m_SavedProperties": {"m_Floats": []}, "m_ShaderKeywords": "_FADE_ON _X"}
-    lock_fade(bare)
-    assert bare["m_ShaderKeywords"] == "_X"
-    assert dict(bare["m_SavedProperties"]["m_Floats"]) == {"_IsLockFadeEnable": 1.0}
-
-
-def _prop(name, attributes=(), default=0.0):
-    return {
-        "m_Name": name,
-        "m_Description": name,
-        "m_Attributes": list(attributes),
-        "m_Type": 2,
-        "m_Flags": 0,
-        "m_DefValue[0]": default,
-        "m_DefValue[1]": 0.0,
-        "m_DefValue[2]": 0.0,
-        "m_DefValue[3]": 0.0,
-        "m_DefTexture": {"m_DefaultName": "", "m_TexDim": 1},
-    }
-
-
-def test_fade_switch_is_declared_only_where_the_fade_is_and_the_switch_is_not():
-    from ap_modding.modbuild import FADE_SWITCH, add_fade_switch, fade_switch_entry
-
-    def shader(*names):
-        return {"m_ParsedForm": {"m_PropInfo": {"m_Props": [_prop(n) for n in names]}}}
-
-    hair = shader("_BaseMap", "_FADE", "_FadeAlpha")
-    template = _prop(FADE_SWITCH, ["SubToggle(Fade)"], default=1.0)
-    assert add_fade_switch(hair, template)
-    added = hair["m_ParsedForm"]["m_PropInfo"]["m_Props"][-1]
-    assert added["m_Name"] == FADE_SWITCH and added["m_Attributes"] == ["SubToggle(Fade)"]
-    assert added["m_DefValue[0]"] == 0.0  # off unless a material sets it: others keep fading
-    assert not add_fade_switch(hair, template)  # already there
-    assert fade_switch_entry(shader("_BaseMap")) is None  # a shader without the fade
-    derived = fade_switch_entry(shader("_FADE"))  # no template: built from _FADE
-    assert derived["m_Name"] == FADE_SWITCH and derived["m_Type"] == 2
-
-
-def test_shader_bytes_get_the_property_appended_in_place():
-    import struct
-
-    from ap_modding.modbuild import (
-        FADE_SWITCH,
-        _write_str,
-        prop_bytes,
-        shader_props_span,
-        shader_with_prop,
-    )
-
-    props = [_prop("_BaseMap"), _prop("_FADE", ["Toggle(_FADE_ON)"]), _prop("_Cutoff")]
-    head = _write_str("")  # m_Name
-    tail = b"\x07\x00\x00\x00rest of the shader"
-    raw = head + struct.pack("<i", len(props)) + b"".join(prop_bytes(p) for p in props) + tail
-    count_at, end, names = shader_props_span(raw)
-    assert (count_at, names) == (len(head), ["_BaseMap", "_FADE", "_Cutoff"])
-    assert raw[end:] == tail
-    switch = _prop(FADE_SWITCH, ["SubToggle(Fade)"])
-    switch["m_Description"] = "锁定FadeOn控制"  # multi-byte text: padded by its byte length
-    patched = shader_with_prop(raw, names, switch)
-    expected = (
-        head + struct.pack("<i", 4) + b"".join(prop_bytes(p) for p in [*props, switch]) + tail
-    )
-    assert patched == expected
-    assert shader_props_span(patched)[2] == [*names, FADE_SWITCH]
-    assert shader_with_prop(raw, ["_Other"], switch) is None  # unexpected layout: refuse
+    assert disable_camera_fade(settings)
+    assert settings["m_Enabled"] == 1 and settings["applyCollision"] == 1
+    assert settings["void_distance"] < 0 and settings["hide_distance"] < 0
+    assert settings["void_npc_distance"] < 0
+    assert settings["void_npc_radius"] == 0
+    assert settings["voidNpcRadius"] == 4.0  # keep the scan range so existing fades are cleared
+    assert settings["void_start_angle"] <= -180
+    assert settings["void_start_angle_mount"] <= -180
+    assert not disable_camera_fade({"m_Enabled": 1})

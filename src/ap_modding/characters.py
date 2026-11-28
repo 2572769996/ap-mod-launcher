@@ -16,8 +16,8 @@ from ap_modding.catalog import Catalog
 
 PART_ROOT = "Assets/ResourcesAssets/Character/Part"
 
-# Body types the tools support (export, editing, Character Transparency).
-SUPPORTED_BODY_TYPES = frozenset({"04", "05", "06", "07", "12", "13", "14", "15"})
+# Body types the tools support for export and editing.
+SUPPORTED_BODY_TYPES = frozenset({"01", "02", "03", "04", "05", "06", "07", "12", "13", "14", "15"})
 
 _ANIM = re.compile(
     r"Assets/Arts/Character/Animation/[^/]+/(\d+)(?:_[a-z]\d+)?/(Cloth|Hair|Head|Animear|Tail)/"

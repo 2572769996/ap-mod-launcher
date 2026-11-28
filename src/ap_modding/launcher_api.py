@@ -114,13 +114,30 @@ def state(install) -> dict:
 
 
 def _unbuilt_characters() -> bool:
-    """An outfit in the cached character list whose .blend is not built yet."""
+    """A stale character cache or an outfit whose .blend is not built yet."""
     cache = ART_DIR.parent / "characters.json"
     try:
-        listed = json.loads(cache.read_text(encoding="utf-8"))["characters"]
+        cached = json.loads(cache.read_text(encoding="utf-8"))
     except (OSError, ValueError, KeyError):
         return False
+    if cached.get("stamp") != _character_cache_stamp():
+        return True
+    listed = cached.get("characters", [])
     return any(not Path(c["file"]).exists() for c in listed)
+
+
+def _character_cache_stamp() -> list:
+    """Inputs that change which characters the editor supports."""
+    from ap_modding import library
+    from ap_modding.characters import SUPPORTED_BODY_TYPES
+    from ap_modding.selection import DEFAULT_CATALOG
+
+    names = library.LIBRARY / "names.json"
+    return [
+        DEFAULT_CATALOG.stat().st_mtime,
+        names.stat().st_mtime if names.exists() else 0,
+        sorted(SUPPORTED_BODY_TYPES),
+    ]
 
 
 def index_path() -> Path:
@@ -248,14 +265,20 @@ def check_game(folder: str) -> dict:
     return {"game": str(install.root)}
 
 
-def _staged_selection(staging: Path, mod_dirs: list[Path]) -> dict | None:
-    """The selection a still usable earlier build in `staging` was made for."""
+def _staged_selection(staging: Path, sources: list[Path]) -> dict | None:
+    """The selection a still usable earlier build in `staging` was made for. `sources`:
+    the folders it was built from (edits, the translation); a file there that is newer
+    than the build means build anew (dot files are caches and do not count)."""
     plan_file = staging / "plan.json"
     if not plan_file.exists():
         return None
     built = plan_file.stat().st_mtime
-    for mod_dir in mod_dirs:  # an edit saved again after that build: build anew
-        if any(f.stat().st_mtime > built for f in mod_dir.iterdir() if f.is_file()):
+    for folder in sources:
+        if any(
+            f.stat().st_mtime > built
+            for f in folder.iterdir()
+            if f.is_file() and not f.name.startswith(".")
+        ):
             return None
     plan = json.loads(plan_file.read_text(encoding="utf-8"))
     selection = plan.get("selection", {})
@@ -305,7 +328,8 @@ def apply(install, want: dict, launch_after: bool, log=print) -> dict:
                     "Open it with the pencil next to it and press Save, or switch it off."
                 )
         plan = None
-        if _staged_selection(selection.DEFAULT_STAGING, mod_dirs) == want:
+        sources = mod_dirs + ([selection.DEFAULT_ENGLISH] if want["english"] else [])
+        if _staged_selection(selection.DEFAULT_STAGING, sources) == want:
             try:  # built before for exactly this choice and these game files
                 plan = installer.install_mod(install, selection.DEFAULT_STAGING, replace=True)
             except (RuntimeError, OSError) as exc:  # game updated since: build anew
@@ -439,8 +463,7 @@ def characters(install, log=print) -> dict:
     from ap_modding.assets import AssetLoader
     from ap_modding.selection import DEFAULT_CATALOG
 
-    names = library.LIBRARY / "names.json"
-    stamp = [DEFAULT_CATALOG.stat().st_mtime, names.stat().st_mtime if names.exists() else 0]
+    stamp = _character_cache_stamp()
     cache = ART_DIR.parent / "characters.json"
     try:
         cached = json.loads(cache.read_text(encoding="utf-8"))

@@ -133,7 +133,7 @@ No character models or other game assets: the first start indexes the player's o
 
 The older Tk launcher is still there: `apmod gui`. Tick the model mods and,
 optionally, **English** (the community English patch by acedus and phist_,
-read from `workspace\english`), then **Apply & Launch**. Applying a different
+read from `english\`), then **Apply & Launch**. Applying a different
 selection builds it first (from the original files) and then swaps it in;
 **Restore originals** undoes everything. Only one mod per outfit can be
 ticked. New exports appear in the list automatically. **Remove skirts** and
@@ -247,7 +247,8 @@ src/ap_modding/
   anim.py           AnimationClip decoding for motion previews
   modbuild.py       apply a mod to every detail level, stage patched packs
   patchset.py       combine changes from several sources into one install
-  english.py        optional English layer (port of the community patcher)
+  english.py        optional English layer: game text, menu labels, start-up messages
+                    (data in english\, rebuilt by tools\update_english.py)
   selection.py      build any combination of mods + English
   installer.py      install with backup, status, restore, launch
   launcher.py       the AP Mod Launcher window

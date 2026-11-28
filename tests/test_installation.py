@@ -44,4 +44,3 @@ def test_rejects_unknown_package(tmp_path: Path) -> None:
     install = GameInstall.discover(tmp_path)
     with pytest.raises(ValueError, match="unsupported package"):
         install.bundle_dir("optional")
-

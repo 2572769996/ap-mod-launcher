@@ -173,7 +173,7 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument(
             "--no-camera-fade",
             action="store_true",
-            help="the modded characters stay visible when the camera looks up from below",
+            help="all characters stay visible when the camera looks up from below",
         )
         p.add_argument("--catalog", type=Path, default=DEFAULT_CATALOG)
         p.add_argument("--staging", type=Path, help="default: workspace/staging/current")

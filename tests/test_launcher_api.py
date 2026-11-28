@@ -68,6 +68,26 @@ def test_a_build_from_an_older_version_is_not_reused(tmp_path: Path):
     assert _staged_selection(tmp_path, []) == want
 
 
+def test_a_newer_translation_is_built_again_but_its_caches_do_not_count(tmp_path: Path):
+    import os
+
+    from ap_modding.launcher_api import _staged_selection
+
+    staging, english = tmp_path / "staging", tmp_path / "english"
+    staging.mkdir()
+    english.mkdir()
+    plan = {"files": [], "selection": {"mods": [], "english": True}}
+    (staging / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    built = (staging / "plan.json").stat().st_mtime
+    (english / "strings.translatable.jsonl").write_text("", encoding="utf-8")
+    (english / ".text-pack.json").write_text("{}", encoding="utf-8")
+    os.utime(english / "strings.translatable.jsonl", (built - 60, built - 60))
+    os.utime(english / ".text-pack.json", (built + 60, built + 60))  # a cache: ignored
+    assert _staged_selection(staging, [english]) is not None
+    os.utime(english / "strings.translatable.jsonl", (built + 60, built + 60))
+    assert _staged_selection(staging, [english]) is None
+
+
 def test_half_saved_edit_folders_are_not_listed(tmp_path: Path):
     from ap_modding.selection import list_mods
 
@@ -75,3 +95,31 @@ def test_half_saved_edit_folders_are_not_listed(tmp_path: Path):
         (tmp_path / name).mkdir()
         (tmp_path / name / "mod.json").write_text("{}", encoding="utf-8")
     assert [p.name for p in list_mods(tmp_path)] == ["maple_buffed", "terara.v2"]
+
+
+def test_new_supported_body_type_invalidates_the_character_cache(tmp_path: Path, monkeypatch):
+    from ap_modding import launcher_api, library, selection
+    from ap_modding.characters import SUPPORTED_BODY_TYPES
+
+    catalog = tmp_path / "catalog.sqlite"
+    catalog.write_bytes(b"catalog")
+    character_dir = tmp_path / "characters"
+    character_dir.mkdir()
+    names = character_dir / "names.json"
+    names.write_text("{}", encoding="utf-8")
+    launcher = tmp_path / "launcher"
+    launcher.mkdir()
+
+    monkeypatch.setattr(selection, "DEFAULT_CATALOG", catalog)
+    monkeypatch.setattr(library, "LIBRARY", character_dir)
+    monkeypatch.setattr(launcher_api, "ART_DIR", launcher / "backgrounds")
+
+    old_stamp = [
+        catalog.stat().st_mtime,
+        names.stat().st_mtime,
+        sorted(SUPPORTED_BODY_TYPES - {"01"}),
+    ]
+    (launcher / "characters.json").write_text(
+        json.dumps({"stamp": old_stamp, "characters": []}), encoding="utf-8"
+    )
+    assert launcher_api._unbuilt_characters()

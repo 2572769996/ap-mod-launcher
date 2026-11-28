@@ -88,4 +88,3 @@ class GameInstall:
                 for package in PACKAGES
             },
         }
-

@@ -2,12 +2,12 @@
 characters and play with the edits, but no game files (characters are built from the
 player's own game on first use).
 
-  python tools/build_release.py [--version 0.9.7] [--blender BLENDER_FOLDER] [--dist OUT]
+  python tools/build_release.py [--version 0.9.9] [--blender BLENDER_FOLDER] [--dist OUT]
 
 Contents: AP Mod Launcher.exe (+ launcher/), a standalone Python 3.13 with the project's
 dependencies (python/), the mod tools (src/), the editor scripts and a portable Blender
-(blender/), the community English translation and the character names (workspace/),
-README.txt and the licences.
+(blender/), the community English translation (english/), the character names
+(workspace/), README.txt and the licences.
 """
 
 from __future__ import annotations
@@ -150,13 +150,13 @@ def build(version: str, blender: Path, dist: Path = REPO / "dist") -> Path:
     for script in BLENDER_SCRIPTS:
         shutil.copy2(REPO / "blender" / script, root / "blender" / script)
 
+    print("english")
+    # next to the program, not in the workspace (people copy their old workspace into a
+    # new version); without the dot files (caches written on this PC) and game files
+    shutil.copytree(REPO / "english", root / "english", ignore=shutil.ignore_patterns(".*", "*.r"))
+
     print("workspace (no game files)")
     ws = root / "workspace"
-    # without the dot files (caches written on this PC: every copy makes its own) and the
-    # old UI pack (a game file; the current client no longer has that pack)
-    shutil.copytree(
-        REPO / "workspace" / "english", ws / "english", ignore=shutil.ignore_patterns(".*", "*.r")
-    )
     (ws / "characters").mkdir(parents=True)
     shutil.copy2(REPO / "workspace" / "characters" / "names.json", ws / "characters")
     for folder in ("mods", "edits", "presets", "launcher"):
@@ -189,7 +189,7 @@ def build(version: str, blender: Path, dist: Path = REPO / "dist") -> Path:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--version", default="0.9.7")
+    parser.add_argument("--version", default="0.9.9")
     parser.add_argument(
         "--blender", type=Path, default=Path("C:/Program Files/Blender Foundation/Blender 5.3")
     )

@@ -55,15 +55,15 @@ def _transform(rows: np.ndarray, width: int, operands: bytes) -> None:
                 rows[:, index] ^= operands[operand_index] ^ value
             elif kind == "s":
                 column = rows[:, index].astype(np.int32)
-                rows[:, index] = (
-                    (column - operands[operand_index] + value) & 0xFF
-                ).astype(np.uint8)
+                rows[:, index] = ((column - operands[operand_index] + value) & 0xFF).astype(
+                    np.uint8
+                )
             elif kind == "r":
                 rotation = (operands[operand_index] + value) & 7
                 column = rows[:, index].astype(np.uint16)
-                rows[:, index] = (
-                    (column >> rotation) | (column << (8 - rotation))
-                ).astype(np.uint8)
+                rows[:, index] = ((column >> rotation) | (column << (8 - rotation))).astype(
+                    np.uint8
+                )
             elif kind == "w":
                 other = ((operands[operand_index] + value) & 0xFFFFFFFF) % width
                 temporary = rows[:, index].copy()
@@ -71,12 +71,9 @@ def _transform(rows: np.ndarray, width: int, operands: bytes) -> None:
                 rows[:, other] = temporary
             else:
                 other = ((operands[operand_index] + value) & 0xFFFFFFFF) % width
-                changed = ((rows[:, other].astype(np.int32) - 1) & 0xFF).astype(
-                    np.uint8
-                )
+                changed = ((rows[:, other].astype(np.int32) - 1) & 0xFF).astype(np.uint8)
                 rows[:, index] = (
-                    (rows[:, index].astype(np.int32) - changed.astype(np.int32))
-                    & 0xFF
+                    (rows[:, index].astype(np.int32) - changed.astype(np.int32)) & 0xFF
                 ).astype(np.uint8)
                 rows[:, other] = changed
 
@@ -102,9 +99,7 @@ def decode_global_metadata(path: str | Path) -> bytes:
     return bytes(payload[8:])
 
 
-def recover_bundle_key(
-    metadata: bytes, expected_sha256: str = BUNDLE_KEY_SHA256
-) -> bytes:
+def recover_bundle_key(metadata: bytes, expected_sha256: str = BUNDLE_KEY_SHA256) -> bytes:
     if len(metadata) < 32:
         raise ValueError("decoded metadata is truncated")
     header = struct.unpack_from("<8I", metadata, 0)
@@ -118,4 +113,3 @@ def recover_bundle_key(
         if hashlib.sha256(candidate).hexdigest() == expected_sha256:
             return candidate
     raise ValueError("Unity bundle key was not found in this metadata build")
-

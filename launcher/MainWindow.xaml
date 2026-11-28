@@ -151,7 +151,7 @@
           </ToggleButton>
           <ToggleButton x:Name="RemoveSkirts" Style="{StaticResource Switch}" Margin="0,6,0,0" Content="Remove skirts on every edit"/>
           <ToggleButton x:Name="RemoveTails" Style="{StaticResource Switch}" Margin="0,2,0,0" Content="Remove tails on every edit"/>
-          <ToggleButton x:Name="Transparency" Style="{StaticResource Switch}" Margin="0,2,0,0" Content="Character Transparency" ToolTip="On: characters turn see-through when the camera looks up at them (the game's normal behaviour). Off: the characters you can edit stay visible."/>
+          <ToggleButton x:Name="Transparency" Style="{StaticResource Switch}" Margin="0,2,0,0" Content="Character Transparency" ToolTip="On: characters turn see-through when the camera looks up at them (the game's normal behaviour). Off: all characters stay visible, including ones not available in the editor yet."/>
           <ToggleButton x:Name="OverlayToggle" Style="{StaticResource Switch}" Margin="0,2,0,0" Content="Performance overlay" ToolTip="FPS, CPU and GPU load and temperature in the top left corner of the game window while you play. A separate window on top of the game; nothing is loaded into the game, but anti-cheat software (ACE) might detect it. Off by default; use at your own risk."/>
         </StackPanel>
       </Grid>

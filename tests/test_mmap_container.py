@@ -38,4 +38,3 @@ def test_mmap_operation_is_symmetric() -> None:
     xor_mmap_in_place(data, 6, key)
     xor_mmap_in_place(data, 6, key)
     assert bytes(data) == original
-

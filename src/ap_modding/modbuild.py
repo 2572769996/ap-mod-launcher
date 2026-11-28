@@ -30,7 +30,6 @@ import copy
 import hashlib
 import json
 import re
-import struct
 import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -72,6 +71,21 @@ SPRING_FIELDS = {
 }
 PHYSICS_GROUPS = ("chest", "butt", "belly", "thighs")
 REMOVABLE = ("skirt", "tail")  # mod.json remove_skirt / remove_tail
+CAMERA_PREFAB_ROOT = "Assets/ResourcesAssets/Program/Camera"
+CAMERA_FADE_FIELDS = frozenset(
+    {
+        "void_distance",
+        "hide_distance",
+        "void_start_angle",
+        "void_max_angle",
+        "void_npc_distance",
+        "void_npc_radius",
+        "void_npc_angle",
+        "voidNpcRadius",
+        "void_start_angle_mount",
+        "void_max_angle_mount",
+    }
+)
 
 
 def removable_bone(name: str, keyword: str) -> bool:
@@ -80,6 +94,31 @@ def removable_bone(name: str, keyword: str) -> bool:
 
 
 BONE_SPRING = 10  # MagicaCloth2 ClothType.BoneSpring
+
+
+def disable_camera_fade(settings: dict) -> bool:
+    """Disable character fade in one CameraColliderMain without disabling collision.
+
+    Distances are non-negative and the camera pitch stays within -180..180 degrees. Moving
+    the fade thresholds just outside those ranges means the fade paths never activate while
+    leaving the component (and its camera collision handling) enabled.
+    """
+    if not CAMERA_FADE_FIELDS <= settings.keys():
+        return False
+    settings.update(
+        {
+            "void_distance": -1.0,
+            "hide_distance": -2.0,
+            "void_start_angle": -181.0,
+            "void_max_angle": -182.0,
+            "void_npc_distance": -1.0,
+            "void_npc_radius": 0.0,
+            "void_npc_angle": -181.0,
+            "void_start_angle_mount": -181.0,
+            "void_max_angle_mount": -182.0,
+        }
+    )
+    return True
 
 
 def set_spring_fields(csd: dict, params: dict) -> None:
@@ -91,6 +130,22 @@ def set_spring_fields(csd: dict, params: dict) -> None:
         for key in path[:-1]:
             node = node[key]
         node[path[-1]] = float(min(max(float(value), lo), hi))
+
+
+def local_spring_template(local: dict, spring: dict) -> dict:
+    """A BoneSpring tree using references valid in the outfit's component bundle.
+
+    Bodies without breasts have no local BoneSpring to clone.  MagicaCloth components share
+    one serialized type, so a game BoneSpring supplies its defaults while the local component
+    supplies bundle-specific object/script pointers.
+    """
+    comp = copy.deepcopy(spring)
+    for key in ("m_GameObject", "m_Enabled", "m_Script", "magicClothType"):
+        if key in local:
+            comp[key] = copy.deepcopy(local[key])
+    comp["clothType"] = BONE_SPRING
+    comp["clothSerializeData"]["clothType"] = BONE_SPRING
+    return comp
 
 
 LIMIT_DIRECTIONS = {  # mod.json limitAxis -> world direction (Unity space)
@@ -153,129 +208,6 @@ def carrier_split(weights, slots, slot_names, jiggle, z, groups):
     top_w /= np.maximum(top_w.sum(axis=1, keepdims=True), 1e-9)
     top_i[top_w == 0] = 0
     return top_w, top_i, int(touched.sum())
-
-
-FADE_KEYWORDS = ("_FADE_ON", "_FADE_ON_MASK")
-FADE_SWITCH = "_IsLockFadeEnable"  # the game's "lock the FadeOn control" material switch
-
-
-def lock_fade(material: dict) -> None:
-    """Material tree: no fade keyword and _IsLockFadeEnable = 1 (the game's own switch)."""
-    floats = [list(kv) for kv in material["m_SavedProperties"]["m_Floats"]]
-    for kv in floats:
-        if kv[0] == "_IsLockFadeEnable":
-            kv[1] = 1.0
-            break
-    else:
-        floats.append(["_IsLockFadeEnable", 1.0])
-    material["m_SavedProperties"]["m_Floats"] = [tuple(kv) for kv in floats]
-    for key in ("m_ValidKeywords", "m_InvalidKeywords"):
-        if isinstance(material.get(key), list):
-            material[key] = [k for k in material[key] if k not in FADE_KEYWORDS]
-    if isinstance(material.get("m_ShaderKeywords"), str):
-        words = material["m_ShaderKeywords"].split()
-        material["m_ShaderKeywords"] = " ".join(w for w in words if w not in FADE_KEYWORDS)
-
-
-def shader_props(shader: dict) -> list:
-    return shader["m_ParsedForm"]["m_PropInfo"]["m_Props"]
-
-
-def fade_switch_entry(shader: dict, template: dict | None = None) -> dict | None:
-    """The fade switch's property entry for a character shader that has the fade but not
-    the switch (None for any other shader).
-
-    The game only honours _IsLockFadeEnable on shaders that declare it, and only the outfit
-    shader (Character/Standard) does; hair, face, eyes and see-through cloth kept fading.
-    Declared with default 0, so every material that does not set it to 1 (every character
-    this tool does not change) fades exactly as before. `template` is the switch's entry
-    from a shader that has it; without one the shader's own _FADE toggle gives the entry's
-    structure."""
-    props = shader_props(shader)
-    names = {p["m_Name"] for p in props}
-    if FADE_SWITCH in names or "_FADE" not in names:
-        return None
-    if template is not None:
-        entry = copy.deepcopy(template)
-    else:
-        entry = copy.deepcopy(next(p for p in props if p["m_Name"] == "_FADE"))
-        entry.update({"m_Name": FADE_SWITCH, "m_Description": "Lock FadeOn", "m_Attributes": []})
-    entry["m_Type"] = 2  # float
-    for i in range(4):
-        entry[f"m_DefValue[{i}]"] = 0.0
-    return entry
-
-
-def add_fade_switch(shader: dict, template: dict | None = None) -> bool:
-    """Shader tree: declare the fade switch (see fade_switch_entry)."""
-    entry = fade_switch_entry(shader, template)
-    if entry is None:
-        return False
-    shader_props(shader).append(entry)
-    return True
-
-
-# A Shader's serialized bytes begin with m_Name and then m_ParsedForm, whose first field is
-# m_PropInfo.m_Props. Appending one property there directly is instant; writing the whole
-# shader back through its typetree takes seconds per shader (they hold every compiled pass).
-def _read_str(data: bytes, pos: int) -> tuple[str, int]:
-    (size,) = struct.unpack_from("<i", data, pos)
-    text = data[pos + 4 : pos + 4 + size].decode("utf-8")
-    return text, pos + 4 + size + (-size) % 4
-
-
-def _write_str(text: str) -> bytes:
-    raw = text.encode("utf-8")
-    return struct.pack("<i", len(raw)) + raw + bytes((-len(raw)) % 4)
-
-
-def shader_props_span(raw: bytes) -> tuple[int, int, list[str]]:
-    """(position of the m_Props count, end of the m_Props array, property names)."""
-    _, pos = _read_str(raw, 0)  # m_Name
-    count_at = pos
-    (count,) = struct.unpack_from("<i", raw, pos)
-    pos += 4
-    names = []
-    for _ in range(count):
-        name, pos = _read_str(raw, pos)  # m_Name
-        _, pos = _read_str(raw, pos)  # m_Description
-        (attributes,) = struct.unpack_from("<i", raw, pos)
-        pos += 4
-        for _ in range(attributes):
-            _, pos = _read_str(raw, pos)
-        pos += 4 + 4 + 16  # m_Type, m_Flags, m_DefValue[0..3]
-        _, pos = _read_str(raw, pos)  # m_DefTexture.m_DefaultName
-        pos += 4  # m_DefTexture.m_TexDim
-        names.append(name)
-    return count_at, pos, names
-
-
-def prop_bytes(entry: dict) -> bytes:
-    """One SerializedProperty as stored in a Shader."""
-    values = [entry[f"m_DefValue[{i}]"] for i in range(4)]
-    return (
-        _write_str(entry["m_Name"])
-        + _write_str(entry["m_Description"])
-        + struct.pack("<i", len(entry["m_Attributes"]))
-        + b"".join(_write_str(a) for a in entry["m_Attributes"])
-        + struct.pack("<iI4f", entry["m_Type"], entry["m_Flags"], *values)
-        + _write_str(entry["m_DefTexture"]["m_DefaultName"])
-        + struct.pack("<i", entry["m_DefTexture"]["m_TexDim"])
-    )
-
-
-def shader_with_prop(raw: bytes, names: list[str], entry: dict) -> bytes | None:
-    """The Shader's bytes with `entry` added at the end of its properties; None when the
-    bytes don't read as expected (`names`: its properties from the typetree), so the slow
-    typetree route is taken instead."""
-    try:
-        count_at, end, found = shader_props_span(raw)
-    except (struct.error, UnicodeDecodeError):
-        return None
-    if found != names:
-        return None
-    count = struct.pack("<i", len(names) + 1)
-    return raw[:count_at] + count + raw[count_at + 4 : end] + prop_bytes(entry) + raw[end:]
 
 
 def crc_signed(text: str) -> int:
@@ -416,9 +348,9 @@ class ModBuilder:
         )
         self.trees: dict[tuple, tuple[Obj, dict]] = {}  # (sfile id, path id) -> (obj, tree)
         self.new_objects: list[tuple[Obj, int, dict]] = []  # (template, path id, tree)
-        self.raw_objects: dict[tuple, tuple[Obj, bytes]] = {}  # (sfile id, path id) -> bytes
         self.ancestry: dict[int, tuple[int, str]] = {}  # bone hash -> (parent hash, name)
         self.report = BuildReport()
+        self._spring_template: Obj | None = None
 
     # -- object cache: every object is read once and saved once
     def tree(self, obj: Obj) -> dict:
@@ -628,8 +560,23 @@ class ModBuilder:
             raise ValueError(f"unknown physics groups: {sorted(unknown)}")
         return phys, self.mod.get("physics_mode") == "shared"
 
+    def game_spring_template(self) -> Obj:
+        """Find one game BoneSpring to provide defaults for outfits that have none."""
+        if self._spring_template is not None:
+            return self._spring_template
+        pattern = "Assets/ResourcesAssets/Character/MagicaCloth2/ast_1_%_cloth_%.asset"
+        for path in self.loader.catalog.search(pattern, limit=1000):
+            for holder in self.loader.objects_at(path, "MonoBehaviour"):
+                tree = holder.tree()
+                for pptr in tree.get("magicaCloth2ComponentDatas", []):
+                    component = self.loader.resolve(holder, pptr)
+                    if component is not None and component.tree().get("clothType") == BONE_SPRING:
+                        self._spring_template = component
+                        return component
+        raise ValueError("the game has no BoneSpring physics component to use as a template")
+
     def cloth_components(self, outfit_part: str):
-        """The outfit's MagicaCloth2 list object, its chest BoneSpring and that one's PPtr."""
+        """The outfit's component list, a local component/PPtr and whether it is BoneSpring."""
         part_name = re.search(r"ast_(1_\d+_cloth_\d+)_", outfit_part).group(1)
         list_path = f"Assets/ResourcesAssets/Character/MagicaCloth2/ast_{part_name}.asset"
         holder = next(
@@ -637,24 +584,33 @@ class ModBuilder:
             for o in self.loader.objects_at(list_path, "MonoBehaviour")
             if "magicaCloth2ComponentDatas" in o.tree()
         )
-        springs = []
+        components = []
         for pptr in holder.tree()["magicaCloth2ComponentDatas"]:
             comp = self.loader.resolve(holder, pptr)
             info = comp.tree()
-            if info.get("clothType") == BONE_SPRING:
-                springs.append((comp, info["m_Name"], pptr))
+            components.append((comp, info["m_Name"], pptr, info.get("clothType") == BONE_SPRING))
+        springs = [component for component in components if component[3]]
+        if not components:
+            raise ValueError(f"{part_name}: outfit has no MagicaCloth physics component")
         if not springs:
-            raise ValueError(f"{part_name}: outfit has no BoneSpring physics to extend")
+            self.report.notes.append(f"{part_name}: creating BoneSpring physics")
+            comp, _, pptr, _ = components[0]
+            return holder, comp, pptr, False
         chest = next((s for s in springs if s[1].endswith("_XX")), springs[0])
-        return holder, chest[0], chest[2]
+        return holder, chest[0], chest[2], True
 
     def apply_physics(self, outfit_part: str, entries) -> None:
         settings, shared = self.physics_settings()
-        holder, chest, chest_pptr = self.cloth_components(outfit_part)
+        holder, chest, chest_pptr, has_spring = self.cloth_components(outfit_part)
         if shared:
-            self.add_to_chest_spring(chest, entries, settings.get("chest", {}))
+            if has_spring:
+                self.add_to_chest_spring(chest, entries, settings.get("chest", {}))
+            else:
+                self.add_spring_component(
+                    holder, chest, chest_pptr, "body", entries, settings.get("chest", {})
+                )
             return
-        if settings.get("chest"):
+        if has_spring and settings.get("chest"):
             set_spring_fields(self.tree(chest)["clothSerializeData"], settings["chest"])
             self.report.notes.append(f"chest spring settings -> {chest.tree()['m_Name']}")
         zones: dict[str, list] = {}
@@ -686,11 +642,16 @@ class ModBuilder:
         """A new BoneSpring component for one zone, registered like the game's own: an object
         in the components bundle (with a container entry), listed in the outfit's
         MagicaCloth2 list and in that list's preload range."""
-        tpl = chest.tree()  # the game's original chest component is the template
-        comp = copy.deepcopy(tpl)
+        local = chest.tree()
+        spring = (
+            local
+            if local.get("clothType") == BONE_SPRING
+            else self.game_spring_template().tree()
+        )
+        comp = local_spring_template(local, spring)
         suffix = "AP" + zone.capitalize()
-        comp["m_Name"] = tpl["m_Name"].rsplit("_", 1)[0] + "_" + suffix
-        comp["nodeName"] = tpl["nodeName"].rsplit("_", 1)[0] + "_" + suffix
+        comp["m_Name"] = local["m_Name"].rsplit("_", 1)[0] + "_" + suffix
+        comp["nodeName"] = local["nodeName"].rsplit("_", 1)[0] + "_" + suffix
         comp["nodeHash"] = crc_signed(comp["nodeName"])
         hashes = [entry["boneHash"] for _, entry, _, _ in entries]
         comp["rootTranHashList"] = list(hashes)
@@ -720,7 +681,10 @@ class ModBuilder:
             path for path, info in bundle["m_Container"] if info["asset"]["m_PathID"] == tpl_id
         )
         start = len(bundle["m_PreloadTable"])
-        bundle["m_PreloadTable"] += [dict(tpl["m_Script"]), {"m_FileID": 0, "m_PathID": path_id}]
+        bundle["m_PreloadTable"] += [
+            dict(comp["m_Script"]),
+            {"m_FileID": 0, "m_PathID": path_id},
+        ]
         pair = type(bundle["m_Container"][0])
         new_path = tpl_path.rsplit("_", 1)[0] + "_" + suffix + ".asset"
         info = {
@@ -883,65 +847,27 @@ class ModBuilder:
             self.apply_physics(part_path, entries)
         if self.mod.get("remove_fade"):
             count = self.apply_no_camera_fade()
-            self.report.notes.append(f"camera fade off on {count} materials")
+            self.report.notes.append(f"camera fade off in {count} camera presets")
 
     # -- camera fade (the character turns see-through when the camera looks up from below)
     def apply_no_camera_fade(self) -> int:
-        """Switch the camera fade off for these parts (every LOD; the launcher's Character
-        Transparency switch passes every part of the supported body types): their materials
-        lose the fade keyword and set the game's lock switch (_IsLockFadeEnable), which the
-        shaders they use get declared (add_fade_switch). The global fade setting is left
-        alone, so every other character keeps it. validate() has already checked that all
-        these parts are supported body types; materials shared by every character
-        (mat_00_...) are left alone."""
-        done, changed, shaders = set(), 0, {}
-        for part_path in sorted(set(self.mod["parts"])):
-            stem = part_path.rsplit("_lod0.asset", 1)[0]
-            for suffix in LOD_SUFFIXES:
-                try:
-                    part = self.part_object(f"{stem}_{suffix}.asset")
-                except (KeyError, StopIteration):
+        """Disable the shared camera fade for every character, rigged or otherwise."""
+        paths = self.loader.catalog.search(f"{CAMERA_PREFAB_ROOT}/%.prefab", limit=1000)
+        changed, seen = 0, set()
+        for path in sorted(set(paths)):
+            for obj in self.loader.objects_at(path, "MonoBehaviour"):
+                key = (id(obj.sfile), obj.reader.path_id)
+                if key in seen:
                     continue
-                for md in part.tree()["meshDatas"]:
-                    for pptr in [*md.get("materials", []), md.get("material")]:
-                        if not pptr or pptr["m_PathID"] == 0:
-                            continue
-                        mat = self.loader.resolve(part, pptr)
-                        if mat is None or (id(mat.sfile), mat.reader.path_id) in done:
-                            continue
-                        done.add((id(mat.sfile), mat.reader.path_id))
-                        owner = re.match(r"mat_(\d+)_", mat.tree().get("m_Name", ""))
-                        if owner and owner.group(1) in SUPPORTED_BODY_TYPES:  # not shared 00_ ones
-                            tree = self.tree(mat)
-                            lock_fade(tree)
-                            changed += 1
-                            shader = self.loader.resolve(mat, tree["m_Shader"])
-                            if shader is not None:
-                                shaders[(id(shader.sfile), shader.reader.path_id)] = shader
-        self.declare_fade_switch(list(shaders.values()))
+                tree = obj.tree()
+                if CAMERA_FADE_FIELDS <= tree.keys():
+                    seen.add(key)
+                    self.trees[key] = (obj, tree)
+                    if disable_camera_fade(tree):
+                        changed += 1
+        if not changed:
+            raise RuntimeError("the game's global camera fade settings were not found")
         return changed
-
-    def declare_fade_switch(self, shaders: list[Obj]) -> None:
-        """Give the shaders of the locked materials the lock switch (see add_fade_switch).
-        Shaders are only read for this; just the ones that change are saved again."""
-        trees = [(shader, shader.tree()) for shader in shaders]
-        template = next(
-            (p for _, t in trees for p in shader_props(t) if p["m_Name"] == FADE_SWITCH), None
-        )
-        added = []
-        for shader, tree in trees:
-            entry = fade_switch_entry(tree, template)
-            if entry is None:
-                continue
-            names = [p["m_Name"] for p in shader_props(tree)]
-            patched = shader_with_prop(bytes(shader.reader.get_raw_data()), names, entry)
-            if patched is not None:
-                self.raw_objects[(id(shader.sfile), shader.reader.path_id)] = (shader, patched)
-            else:  # unexpected layout: the typetree route (slow, always right)
-                add_fade_switch(self.tree(shader), template)
-            added.append(tree["m_ParsedForm"]["m_Name"].rsplit("/", 1)[-1])
-        if added:
-            self.report.notes.append("fade switch declared on shaders: " + ", ".join(sorted(added)))
 
     # -- carrier jiggle skinning (format 4)
     def apply_carrier_skin(self, tree, layout, buf, bones, entries, z, groups) -> int:
@@ -1104,9 +1030,6 @@ class ModBuilder:
         refs = set()
         for obj, tree in self.trees.values():
             obj.reader.save_typetree(tree)
-            refs.add(self.loader.ref_of(obj.sfile))
-        for obj, raw in self.raw_objects.values():
-            obj.reader.set_raw_data(raw)
             refs.add(self.loader.ref_of(obj.sfile))
         for template, path_id, tree in self.new_objects:  # new objects: copy the template's type
             r = template.reader

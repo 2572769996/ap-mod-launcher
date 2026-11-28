@@ -748,6 +748,10 @@ def zone_specs():
             "mask": lambda P, b=b: footprint(P, b) * smoothstep(-0.01, 0.02, b.coords(P)[0]),
         }
         up, kn = lm["upleg"] * [sx, 1, 1], lm["knee"] * [sx, 1, 1]
+        # Chibi bodies have short overall height but relatively thick legs, so height alone
+        # can put the entire thigh surface outside the zone.  The upper-leg bone length is
+        # a second scale reference that keeps those proportions inside the soft-tissue mask.
+        thigh_radius = max(0.14 * k, 0.35 * np.linalg.norm(kn - up))
         specs[("thighs", side)] = {
             "pivot": up,
             # in front of the bone: the leg's stop then also throws the flesh up/down
@@ -755,7 +759,9 @@ def zone_specs():
             + (kn - up) * 0.4
             + np.array([0.0, -0.17 * k * scene.ap_phys_thighs_bounce, 0.0]),
             "dir": unit(np.array([sx * 0.5, 0.85, 0.0])),
-            "mask": lambda P, up=up, kn=kn, sx=sx: thigh_mask(P, up, kn, 0.14 * k, sx),
+            "mask": lambda P, up=up, kn=kn, radius=thigh_radius, sx=sx: thigh_mask(
+                P, up, kn, radius, sx
+            ),
         }
     belly = frames["belly"]
     bp = belly_params(s, k)
@@ -1092,10 +1098,15 @@ def apply_zone(zone):
         spec = specs[(zone, side)]
         z_by_obj = []
         for obj in meshes:  # the outfit mesh holds the body; hair and head never jiggle
-            z = amount * spec["mask"](mesh_data(obj)["base"])
+            mask = spec["mask"](mesh_data(obj)["base"])
+            z = amount * mask
             if "_cloth_" not in obj.get("ap_part", ""):
+                mask = np.zeros_like(mask)
                 z = np.zeros_like(z)
-            z_by_obj.append((obj, np.where(z > 0.005, z, 0.0).astype(np.float32)))
+            # Intensity controls only how much weight moves to the jiggle bone.  Applying
+            # the footprint cutoff after intensity made low settings progressively lose
+            # vertices and, on smaller bodies, every viable carrier bone.
+            z_by_obj.append((obj, np.where(mask > 0.005, z, 0.0).astype(np.float32)))
         carriers = carriers_for(z_by_obj)
         wanted = {f"{group}_{c}" for c in carriers}
         touched = []

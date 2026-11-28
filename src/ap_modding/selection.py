@@ -15,11 +15,13 @@ from ap_modding.patchset import PatchSet, rebuild_bundles
 WORKSPACE = Path("workspace")
 DEFAULT_CATALOG = WORKSPACE / "catalog.sqlite"
 DEFAULT_MODS = WORKSPACE / "mods"
-DEFAULT_ENGLISH = WORKSPACE / "english"
+# The translation ships with the program (not in the workspace, which people copy from
+# an older version when they update).
+DEFAULT_ENGLISH = Path("english")
 DEFAULT_STAGING = WORKSPACE / "staging" / "current"
 # Stored with every build: a build made by an older version of these tools is never reused
 # (raise it whenever the files the builder writes change).
-BUILDER = 2
+BUILDER = 4
 
 
 def list_mods(mods_dir: Path = DEFAULT_MODS) -> list[Path]:
@@ -63,7 +65,7 @@ def build_selection(
     remove: tuple = (),
 ) -> dict:
     """remove: "skirt" and/or "tail" to take them off every mod in this selection, "fade"
-    to keep those characters visible when the camera looks up from below."""
+    to keep every character visible when the camera looks up from below."""
     loader = AssetLoader(install, catalog)
     patch = PatchSet(install)
     builders, parts_owner = [], {}
@@ -89,15 +91,12 @@ def build_selection(
             log(f"  {note['part']}: {note['mesh']} ({flags})")
         for note in builder.report.notes:
             log(f"  {note}")
-    if "fade" in remove:  # Character Transparency off for the supported characters
-        from ap_modding.library import transparency_parts
-
-        parts = transparency_parts(loader)
-        log(f"Character Transparency off for {len(parts)} character parts ...")
+    if "fade" in remove:  # One global switch, independent of editable body types.
+        log("Character Transparency off for all characters ...")
         everyone = ModBuilder(
             loader,
             None,
-            {"name": "no transparency", "parts": parts, "edits": [], "remove_fade": True},
+            {"name": "no transparency", "parts": [], "edits": [], "remove_fade": True},
         )
         everyone.build()
         for note in everyone.report.notes:
@@ -116,7 +115,7 @@ def build_selection(
             patch.splice(current_manifest(install), target, replacements, owner="model mods")
     if english:
         log("Applying the English patch ...")
-        apply_english(install, english_dir, patch, log=log)
+        apply_english(install, english_dir, patch, log=log, loader=loader)
     if staging.exists():
         shutil.rmtree(staging)
     selection = {

@@ -42,6 +42,7 @@ INCLUDE = (
     "blender/*.py",
     "tools/build_release.py",
     "tools/export_public.py",
+    "tools/update_english.py",
     "tools/release/*.txt",
     "tests/*.py",
 )

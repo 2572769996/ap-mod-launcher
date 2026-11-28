@@ -117,21 +117,6 @@ def playable(catalog, root: Path = LIBRARY, loader=None) -> list[Entry]:
     return out
 
 
-def transparency_parts(loader) -> list[str]:
-    """lod0 part paths that "Character Transparency off" keeps visible: every part of the
-    supported body types (outfits, heads, hair, ears, headdresses ...). Taken by body type
-    rather than per character because the catalog cannot link every character to its hair."""
-    pattern = re.compile(re.escape(PART_ROOT) + r"/ast_1_(\d+)_[a-z]+_\d+_lod0\.asset$")
-    parts = set()
-    for (path,) in loader.catalog.db.execute(
-        "SELECT path FROM path WHERE path LIKE ?", (f"{PART_ROOT}/ast_1_%_lod0.asset",)
-    ):
-        match = pattern.match(path)
-        if match and match.group(1) in SUPPORTED_BODY_TYPES:
-            parts.add(path)
-    return sorted(parts)
-
-
 def find_blender() -> Path:
     """The editor's own Blender (blender/app inside the app folder) first, then AP_BLENDER,
     then an installed Blender."""

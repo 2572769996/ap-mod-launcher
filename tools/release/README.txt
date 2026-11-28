@@ -32,10 +32,12 @@ EDIT A CHARACTER
 PLAY
 1. Switch your edits on under "Your edits" (one edit per outfit).
 2. English translation, Remove skirts, Remove tails and Character Transparency apply to
-   the whole session. Character Transparency off: the characters that can be edited no
-   longer turn see-through when the camera looks up at them (hair, face and see-through
-   clothes included). The first Start with it off takes a few minutes longer; later
-   Starts are quick until you change your choices.
+   the whole session. The English translation covers the game text, the menus and
+   buttons and the start-up messages; lines a game update adds stay Japanese until they
+   are translated. Character Transparency off: all characters no longer turn see-through
+   when the camera looks up at them, including characters that are not available in the
+   editor yet. The first Start with it off takes a few minutes longer; later Starts are
+   quick until you change your choices.
 3. Press Start. Keep the launcher open (minimised is fine) while you play: when the game
    closes it puts the original files back.
 
@@ -67,7 +69,10 @@ way too). Turn it on at your own risk.
 
 
 GOOD TO KNOW
-- The characters listed under "Edit a character" are the ones that can be edited.
+- The characters listed under "Edit a character" are the ones that can be edited. Editing
+  works on the adult-sized body models the game builds its characters on: what decides is
+  the size of a character's body model, not the figure. Character Transparency applies to
+  every character.
 - Your edits, presets and the characters built from your game live in the workspace folder.
   Keep that folder when you move to a new version of this launcher.
 - Settings (gear icon): game folder, folders, launcher log, backgrounds,
