@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import re
 import struct
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -42,6 +43,68 @@ UI_TEXT = "Assets/ResourcesLang/jp/UI/StaticText/ast_staticTextKeyConfig.asset"
 STARTUP_TEXT = "builtInLangString"  # TextAsset in resources.assets
 NUMBER = re.compile(rb"\d+(?:\.\d+)?")
 FORMAT_CODE = re.compile(r"\{[^{}]*\}|%[-+0-9.]*[sdfi]")
+PROGRAM_DATA = Path("english")
+LEGACY_DATA = Path("workspace/english")
+REQUIRED_DATA = (
+    "strings.translatable.jsonl",
+    "ui_text.json",
+    "startup_text.json",
+)
+
+
+@dataclass(frozen=True)
+class TranslationStatus:
+    """The one English payload selected for this installation."""
+
+    path: Path | None
+    available: bool
+    compatible: bool
+    reason: str
+    source: str
+
+    @property
+    def enabled(self) -> bool:
+        return self.available and self.compatible
+
+
+def resolve(
+    install: GameInstall | None = None,
+    program: Path = PROGRAM_DATA,
+    legacy: Path = LEGACY_DATA,
+) -> TranslationStatus:
+    """Choose packaged translation data, with an old workspace copy as a fallback.
+
+    When a game install is supplied, a compatible legacy payload wins over an
+    incompatible packaged payload. This makes an in-place source update safe while still
+    preferring the release-owned data in normal installations.
+    """
+    candidates = (("program", Path(program)), ("legacy", Path(legacy)))
+    complete = [(source, path) for source, path in candidates if available(path)]
+    if not complete:
+        partial = next((path for _, path in candidates if path.exists()), None)
+        missing = ", ".join(REQUIRED_DATA) + " and client-*.json"
+        where = str(partial or Path(program))
+        return TranslationStatus(
+            partial,
+            False,
+            False,
+            f"Translation data is incomplete in {where} (required: {missing}).",
+            "",
+        )
+    if install is None:
+        source, path = complete[0]
+        return TranslationStatus(path, True, True, f"Translation data: {path}", source)
+    for source, path in complete:
+        if matches(install, path):
+            return TranslationStatus(path, True, True, f"Translation data: {path}", source)
+    source, path = complete[0]
+    return TranslationStatus(
+        path,
+        True,
+        False,
+        f"Translation data in {path} does not match this game version.",
+        source,
+    )
 
 
 class StringPool:
@@ -436,8 +499,8 @@ def matches(install: GameInstall, english_dir: Path) -> bool:
 
 def available(english_dir: Path) -> bool:
     english_dir = Path(english_dir)
-    return (english_dir / "strings.translatable.jsonl").exists() and any(
-        english_dir.glob("client-*.json")
+    return all((english_dir / name).is_file() for name in REQUIRED_DATA) and any(
+        path.is_file() for path in english_dir.glob("client-*.json")
     )
 
 

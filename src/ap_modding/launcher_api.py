@@ -27,6 +27,20 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 ART_DIR = Path("workspace/launcher/backgrounds")
 ART_PATH = "Assets/ResourcesAssets/UI/Texture/HeroGrade/tex_hero_grade_{id}_bg_unlock.png"
+ART_ALIASES = {"198004": "104001"}  # Minamoto Chiyo (alt) uses regular Chiyo's art.
+
+
+def art_id(cid: str) -> str:
+    """Background art id for a character; alts may intentionally share base art."""
+    return ART_ALIASES.get(str(cid), str(cid))
+
+
+def sort_character_entries(entries: list[dict]) -> list[dict]:
+    """Stable, human-facing order shared by every launcher front end."""
+    return sorted(
+        entries,
+        key=lambda c: (c.get("name", "").casefold(), c.get("skin", "").casefold(), c["id"]),
+    )
 
 
 def mod_info(mod_dir: Path, characters: dict[str, tuple[str, str]]) -> dict:
@@ -71,6 +85,7 @@ def mod_info(mod_dir: Path, characters: dict[str, tuple[str, str]]) -> dict:
         if cloth and cloth.group(0) in characters:
             info["character"], info["id"] = characters[cloth.group(0)]
             break
+    info["art_id"] = art_id(info["id"]) if info["id"] else ""
     return info
 
 
@@ -87,6 +102,7 @@ def library_outfits(root: Path = Path("workspace/characters")) -> dict[str, tupl
 
 def state(install) -> dict:
     from ap_modding import english, installer, selection
+    from ap_modding.version import VERSION
 
     outfits = library_outfits()
     mods = [mod_info(d, outfits) for d in selection.list_mods()]
@@ -98,15 +114,17 @@ def state(install) -> dict:
             "selection": info.get("selection", {}),
             "changed": [p for p, s in info["state"] if s != "patched"],
         }
+    translation = english.resolve(install)
     return {
+        "version": VERSION,
         "game": str(install.root),
         "mods": mods,
         "installed": installed,
-        "english": english.available(selection.DEFAULT_ENGLISH)
-        and english.matches(install, selection.DEFAULT_ENGLISH),
-        "credits": english.credits(selection.DEFAULT_ENGLISH)
-        if english.available(selection.DEFAULT_ENGLISH)
-        else "",
+        "english": translation.enabled,
+        "english_path": str(translation.path) if translation.path else "",
+        "english_source": translation.source,
+        "english_note": translation.reason,
+        "credits": english.credits(translation.path) if translation.path else "",
         "running": installer.game_running(),
         "backgrounds": str((REPO / ART_DIR).resolve()),
         "setup_needed": not catalog_ready(install) or _unbuilt_characters(),
@@ -297,8 +315,9 @@ def apply(install, want: dict, launch_after: bool, log=print) -> dict:
         setup(install, log)
     from ap_modding import english
 
-    if want.get("english") and not english.matches(install, selection.DEFAULT_ENGLISH):
-        log("English skipped: the translation is for another game version.")
+    translation = english.resolve(install)
+    if want.get("english") and not translation.enabled:
+        log("English skipped: " + translation.reason)
         want = {**want, "english": False}
     want = {
         "mods": list(want.get("mods", [])),
@@ -328,7 +347,7 @@ def apply(install, want: dict, launch_after: bool, log=print) -> dict:
                     "Open it with the pencil next to it and press Save, or switch it off."
                 )
         plan = None
-        sources = mod_dirs + ([selection.DEFAULT_ENGLISH] if want["english"] else [])
+        sources = mod_dirs + ([translation.path] if want["english"] else [])
         if _staged_selection(selection.DEFAULT_STAGING, sources) == want:
             try:  # built before for exactly this choice and these game files
                 plan = installer.install_mod(install, selection.DEFAULT_STAGING, replace=True)
@@ -336,7 +355,12 @@ def apply(install, want: dict, launch_after: bool, log=print) -> dict:
                 log(f"Building again: {exc}")
         if plan is None:
             selection.build_selection(
-                install, mod_dirs, want["english"], log=log, remove=tuple(want["remove"])
+                install,
+                mod_dirs,
+                want["english"],
+                english_dir=translation.path,
+                log=log,
+                remove=tuple(want["remove"]),
             )
             log("Patching the game files (the originals are kept) ...")
             plan = installer.install_mod(install, selection.DEFAULT_STAGING, replace=True)
@@ -487,7 +511,8 @@ def characters(install, log=print) -> dict:
         cache.write_text(json.dumps({"stamp": stamp, "characters": out}), encoding="utf-8")
     for c in out:
         c["prepared"] = Path(c["file"]).exists()
-    return {"characters": out}
+        c["art_id"] = art_id(c["id"])
+    return {"characters": sort_character_entries(out)}
 
 
 EDITS = Path("workspace/edits")

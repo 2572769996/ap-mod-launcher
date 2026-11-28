@@ -61,7 +61,8 @@ class Launcher:
         tr_box = ttk.LabelFrame(root, text="Translation")
         tr_box.pack(fill="x", **pad)
         self.english_var = tk.BooleanVar(value=False)
-        have_english = english.available(selection.DEFAULT_ENGLISH)
+        translation = english.resolve(self.install)
+        have_english = translation.enabled
         check = ttk.Checkbutton(
             tr_box,
             text="English (community patch by acedus and phist_)",
@@ -70,7 +71,7 @@ class Launcher:
         check.pack(anchor="w", padx=8, pady=4)
         if not have_english:
             check.state(["disabled"])
-            ttk.Label(tr_box, text="English data not found in the english folder").pack(
+            ttk.Label(tr_box, text=translation.reason).pack(
                 anchor="w", padx=8
             )
 

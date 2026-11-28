@@ -1,17 +1,50 @@
 import csv
 import io
 import struct
+from pathlib import Path
 
 import pytest
 
 from ap_modding.english import (
+    available,
     format_codes,
     number_templates,
     replace_object,
+    resolve,
     startup_english,
     text_asset_bytes,
     translate,
 )
+
+
+def _translation_data(folder: Path) -> None:
+    folder.mkdir(parents=True)
+    for name in (
+        "strings.translatable.jsonl",
+        "ui_text.json",
+        "startup_text.json",
+        "client-1.0.2.json",
+    ):
+        (folder / name).write_text("{}", encoding="utf-8")
+
+
+def test_translation_resolver_prefers_packaged_data_and_falls_back_to_legacy(tmp_path: Path):
+    program, legacy = tmp_path / "english", tmp_path / "workspace" / "english"
+    _translation_data(legacy)
+    status = resolve(program=program, legacy=legacy)
+    assert status.enabled and status.path == legacy and status.source == "legacy"
+    _translation_data(program)
+    status = resolve(program=program, legacy=legacy)
+    assert status.enabled and status.path == program and status.source == "program"
+
+
+def test_incomplete_translation_data_is_reported(tmp_path: Path):
+    program = tmp_path / "english"
+    program.mkdir()
+    (program / "strings.translatable.jsonl").write_text("", encoding="utf-8")
+    assert not available(program)
+    status = resolve(program=program, legacy=tmp_path / "legacy")
+    assert not status.enabled and "incomplete" in status.reason
 
 
 def test_a_line_with_new_numbers_reuses_the_translation_of_the_same_line():

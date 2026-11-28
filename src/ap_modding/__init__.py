@@ -1,3 +1,5 @@
-"""AP-Modding read-only client access tools."""
+"""AP-Modding cosmetic mod authoring tools."""
 
-__version__ = "0.1.0"
+from ap_modding.version import VERSION
+
+__version__ = VERSION

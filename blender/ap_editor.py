@@ -176,11 +176,15 @@ class AP_PT_editor_shape(EditorPanel, bpy.types.Panel):
 
     def draw(self, context):
         scene = context.scene
+        capabilities = tools.model_capabilities()
         for group in tools.GROUPS:
             if group == "Clothes":
                 continue
             col = self.layout.column(align=True)
             col.label(text=group)
+            if group == "Chest" and not capabilities["chest_shape"]:
+                col.label(text="Chest shaping is unavailable for this outfit", icon="INFO")
+                continue
             for key, spec in tools.SLIDERS.items():
                 if spec[4] == group:
                     col.prop(scene, f"ap_{key}", text=spec[0], slider=True)
@@ -192,14 +196,18 @@ class AP_PT_editor_clothes(EditorPanel, bpy.types.Panel):
 
     def draw(self, context):
         scene = context.scene
+        capabilities = tools.model_capabilities()
         col = self.layout.column(align=True)
-        for key, spec in tools.SLIDERS.items():
-            if spec[4] == "Clothes":
-                col.prop(scene, f"ap_{key}", text=spec[0], slider=True)
-        col = self.layout.column()
-        col.prop(scene, "ap_remove_skirt", text="Remove skirt in the game")
-        col.prop(scene, "ap_remove_tail", text="Remove tail in the game")
-        col.prop(scene, "ap_hide_skirt", text="Hide skirt here (to watch the body)")
+        if capabilities["skirt"]:
+            col.prop(scene, "ap_skirt_length", text="Skirt length", slider=True)
+            col.prop(scene, "ap_remove_skirt", text="Remove skirt in the game")
+            col.prop(scene, "ap_hide_skirt", text="Hide skirt here (to watch the body)")
+        else:
+            col.label(text="This outfit has no skirt controls", icon="INFO")
+        if capabilities["tail"]:
+            col.prop(scene, "ap_remove_tail", text="Remove tail in the game")
+        if not capabilities["clothes"]:
+            col.label(text="No removable skirt or tail was found", icon="INFO")
 
 
 class AP_PT_editor_jiggle(EditorPanel, bpy.types.Panel):
@@ -208,7 +216,11 @@ class AP_PT_editor_jiggle(EditorPanel, bpy.types.Panel):
     def draw(self, context):
         scene = context.scene
         layout = self.layout
-        layout.label(text="Chest: built into the game", icon="CHECKMARK")
+        capabilities = tools.model_capabilities()
+        if capabilities["native_chest"]:
+            layout.label(text="Chest physics: built into the game", icon="CHECKMARK")
+        else:
+            layout.label(text="This outfit has no native chest physics", icon="INFO")
         for zone, (label, _, _) in tools.ZONES.items():
             on = getattr(scene, f"ap_jz_{zone}")
             row = layout.row(align=True)
@@ -225,6 +237,9 @@ class AP_PT_editor_jiggle(EditorPanel, bpy.types.Panel):
         box = layout.box()
         box.row().prop(scene, "ap_phys_part", expand=True)
         part = scene.ap_phys_part
+        if part == "chest" and not capabilities["native_chest"]:
+            box.label(text="Chest physics is unavailable on this rig", icon="INFO")
+            return
         for key, spec in tools.PHYSICS.items():
             if part == "chest" and key in ("limit", "reach"):
                 continue
@@ -435,8 +450,13 @@ def prepare_scene():
         scene.ap_preset_dir = ARGS.presets
     if ARGS.name:
         scene.ap_mod_name = ARGS.name
-    if tools.game_meshes() and not scene.ap_ready:
-        bpy.ops.ap.setup_shaping()
+    if tools.game_meshes():
+        tools.stop_preview(tools.skeleton())
+        scene.frame_set(1)
+        if not scene.ap_ready:
+            bpy.ops.ap.setup_shaping()
+        elif not tools.model_capabilities(refresh=True)["native_chest"]:
+            scene.ap_phys_part = "butt"
     for obj in bpy.context.selected_objects:
         obj.select_set(False)
     bpy.context.view_layer.objects.active = None  # Blender's own Item tab has nothing to show

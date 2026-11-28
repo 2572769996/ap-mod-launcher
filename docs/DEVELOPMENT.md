@@ -123,7 +123,7 @@ ran). Update the game only with the official launcher, never while it runs from 
 ### Release
 
 ```powershell
-python tools\build_release.py --version 0.9.0   # -> dist\AP-Mod-Launcher-0.9.0(.zip)
+python tools\build_release.py   # version.py -> dist\AP-Mod-Launcher-<version>(.zip)
 ```
 
 One folder with the launcher, a standalone Python with the dependencies, the mod tools, the

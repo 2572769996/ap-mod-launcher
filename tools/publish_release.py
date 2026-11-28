@@ -1,0 +1,157 @@
+"""Create and verify the GitHub Release and its downloadable assets.
+
+This deliberately treats a tag without a GitHub Release as incomplete. Authentication
+uses GITHUB_TOKEN or the existing Git Credential Manager entry for github.com; secrets
+are never printed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import mimetypes
+import os
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+_version_ns: dict = {}
+exec((ROOT / "src" / "ap_modding" / "version.py").read_text(encoding="utf-8"), _version_ns)
+VERSION = _version_ns["VERSION"]
+
+
+def credential() -> str:
+    if os.environ.get("GITHUB_TOKEN"):
+        return os.environ["GITHUB_TOKEN"]
+    proc = subprocess.run(
+        ["git", "credential", "fill"],
+        input="protocol=https\nhost=github.com\n\n",
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    values = dict(
+        line.split("=", 1) for line in proc.stdout.splitlines() if "=" in line
+    )
+    if proc.returncode or not values.get("password"):
+        raise RuntimeError("GitHub credentials were not found (set GITHUB_TOKEN or sign in to Git)")
+    return values["password"]
+
+
+class GitHub:
+    def __init__(self, repo: str, token: str):
+        self.repo = repo
+        self.token = token
+
+    def request(self, method: str, path: str, data=None, content_type="application/json"):
+        body = None
+        if data is not None:
+            body = json.dumps(data).encode() if content_type == "application/json" else data
+        request = urllib.request.Request(
+            path if path.startswith("https://") else "https://api.github.com" + path,
+            data=body,
+            method=method,
+            headers={
+                "Accept": "application/vnd.github+json",
+                "Authorization": f"Bearer {self.token}",
+                "X-GitHub-Api-Version": "2022-11-28",
+                "Content-Type": content_type,
+                "User-Agent": "ap-mod-launcher-release",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request) as response:
+                raw = response.read()
+                return json.loads(raw) if raw else None
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return None
+            detail = exc.read().decode("utf-8", "replace")
+            raise RuntimeError(f"GitHub API {method} {path} failed ({exc.code}): {detail}") from exc
+
+    def release(self, tag: str):
+        quoted = urllib.parse.quote(tag, safe="")
+        return self.request("GET", f"/repos/{self.repo}/releases/tags/{quoted}")
+
+    def latest(self):
+        return self.request("GET", f"/repos/{self.repo}/releases/latest")
+
+
+def verify_release(api: GitHub, tag: str, assets: list[Path]) -> dict:
+    release = api.release(tag)
+    if not release or release.get("draft") or release.get("prerelease"):
+        raise RuntimeError(f"{tag} has no published GitHub Release")
+    latest = api.latest()
+    if not latest or latest.get("tag_name") != tag:
+        raise RuntimeError(f"{tag} is published but is not GitHub's latest release")
+    remote = {asset["name"]: asset for asset in release.get("assets", [])}
+    for path in assets:
+        asset = remote.get(path.name)
+        if not asset or asset.get("size") != path.stat().st_size:
+            raise RuntimeError(f"release asset is missing or has the wrong size: {path.name}")
+    return release
+
+
+def publish(api: GitHub, tag: str, title: str, notes: str, assets: list[Path]) -> dict:
+    release = api.release(tag)
+    payload = {
+        "tag_name": tag,
+        "name": title,
+        "body": notes,
+        "draft": False,
+        "prerelease": False,
+        "make_latest": "true",
+    }
+    if release:
+        release = api.request(
+            "PATCH", f"/repos/{api.repo}/releases/{release['id']}", payload
+        )
+    else:
+        release = api.request("POST", f"/repos/{api.repo}/releases", payload)
+    existing = {asset["name"]: asset for asset in release.get("assets", [])}
+    for path in assets:
+        if path.name in existing:
+            api.request(
+                "DELETE", f"/repos/{api.repo}/releases/assets/{existing[path.name]['id']}"
+            )
+        query = urllib.parse.urlencode({"name": path.name})
+        content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        upload = f"https://uploads.github.com/repos/{api.repo}/releases/{release['id']}/assets?{query}"
+        api.request("POST", upload, path.read_bytes(), content_type)
+    return verify_release(api, tag, assets)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--repo", default="ph1-st/ap-mod-launcher")
+    parser.add_argument("--tag", default=f"v{VERSION}")
+    parser.add_argument("--title", default=f"AP Mod Launcher {VERSION}")
+    parser.add_argument(
+        "--notes", type=Path, default=ROOT / "docs" / f"RELEASE_NOTES_{VERSION}.md"
+    )
+    parser.add_argument("--asset", type=Path, action="append", required=True)
+    parser.add_argument("--check", action="store_true")
+    args = parser.parse_args()
+    missing = [str(path) for path in [args.notes, *args.asset] if not path.is_file()]
+    if missing:
+        parser.error("missing file(s): " + ", ".join(missing))
+    api = GitHub(args.repo, credential())
+    if args.check:
+        release = verify_release(api, args.tag, args.asset)
+    else:
+        release = publish(
+            api, args.tag, args.title, args.notes.read_text(encoding="utf-8"), args.asset
+        )
+    print(f"Verified GitHub Release: {release['html_url']}")
+    for asset in release.get("assets", []):
+        if any(asset["name"] == path.name for path in args.asset):
+            print(f"  {asset['name']} ({asset['size']} bytes)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

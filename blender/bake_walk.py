@@ -1,4 +1,4 @@
-"""Bake the game's walk animation into a character .blend so it plays right after opening.
+"""Validate the game's walk animation, then save the character in a clean rest pose.
 
 Run headless:
   blender --background --factory-startup CHAR.blend --python blender/bake_walk.py
@@ -23,7 +23,10 @@ if motion not in mod._motions:
     print(f"AP FAILED no {motion} animation in {bpy.path.abspath(scene.ap_motion_dir)}")
     sys.exit(1)
 scene.ap_motion = motion
-bpy.ops.ap.preview_motion()
+if bpy.ops.ap.preview_motion() != {"FINISHED"}:
+    print(f"AP FAILED {motion} could not be retargeted safely")
+    sys.exit(1)
+mod.stop_preview(mod.skeleton())
 scene.frame_set(1)
 bpy.ops.wm.save_mainfile()
-print(f"AP {motion} baked ({scene.frame_end} frames, {count} animations available)")
+print(f"AP {motion} validated; rest pose saved ({count} animations available)")

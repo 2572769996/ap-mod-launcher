@@ -7,7 +7,7 @@ from pathlib import Path
 
 from ap_modding.assets import AssetLoader
 from ap_modding.catalog import current_manifest
-from ap_modding.english import apply_english
+from ap_modding.english import PROGRAM_DATA, apply_english, resolve
 from ap_modding.installation import GameInstall
 from ap_modding.modbuild import ModBuilder
 from ap_modding.patchset import PatchSet, rebuild_bundles
@@ -17,7 +17,7 @@ DEFAULT_CATALOG = WORKSPACE / "catalog.sqlite"
 DEFAULT_MODS = WORKSPACE / "mods"
 # The translation ships with the program (not in the workspace, which people copy from
 # an older version when they update).
-DEFAULT_ENGLISH = Path("english")
+DEFAULT_ENGLISH = PROGRAM_DATA
 DEFAULT_STAGING = WORKSPACE / "staging" / "current"
 # Stored with every build: a build made by an older version of these tools is never reused
 # (raise it whenever the files the builder writes change).
@@ -60,7 +60,7 @@ def build_selection(
     english: bool,
     staging: Path = DEFAULT_STAGING,
     catalog: Path = DEFAULT_CATALOG,
-    english_dir: Path = DEFAULT_ENGLISH,
+    english_dir: Path | None = None,
     log=print,
     remove: tuple = (),
 ) -> dict:
@@ -114,6 +114,11 @@ def build_selection(
         for target, replacements in packs.items():
             patch.splice(current_manifest(install), target, replacements, owner="model mods")
     if english:
+        if english_dir is None:
+            status = resolve(install)
+            if not status.enabled or status.path is None:
+                raise RuntimeError(status.reason)
+            english_dir = status.path
         log("Applying the English patch ...")
         apply_english(install, english_dir, patch, log=log, loader=loader)
     if staging.exists():

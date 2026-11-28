@@ -197,7 +197,7 @@ def prepare(loader: AssetLoader, entry: Entry, root: Path = LIBRARY, force=False
         log(f"  motions: {len(exported)} game animations")
     addon = REPO / "blender" / "ap_mod_tools.py"
     for stem, report in results:
-        if report not in ("kept", "no model"):  # walk ready to play when the file opens
+        if report not in ("kept", "no model"):  # validate motion; always save a clean rest pose
             _run(blender, folder / f"{stem}.blend", "bake_walk.py", [addon])
     return results
 

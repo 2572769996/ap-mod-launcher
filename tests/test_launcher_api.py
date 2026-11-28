@@ -1,7 +1,18 @@
 import json
 from pathlib import Path
 
-from ap_modding.launcher_api import library_outfits, mod_info
+from ap_modding.launcher_api import art_id, library_outfits, mod_info, sort_character_entries
+
+
+def test_character_list_is_alphabetical_and_alts_share_configured_art():
+    entries = [
+        {"id": "3", "name": "Nono", "skin": "01_cloth_016"},
+        {"id": "1", "name": "abby", "skin": "02_cloth_004"},
+        {"id": "2", "name": "Abby", "skin": "02_cloth_001"},
+    ]
+    assert [c["id"] for c in sort_character_entries(entries)] == ["2", "1", "3"]
+    assert art_id("198004") == "104001"
+    assert art_id("108001") == "108001"
 
 
 def test_mod_info_names_character_and_changes(tmp_path: Path):

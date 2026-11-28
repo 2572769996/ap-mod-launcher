@@ -13,6 +13,8 @@ dependencies (python/), the mod tools (src/), the editor scripts and a portable 
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -21,6 +23,9 @@ import zipfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
+_version_ns: dict = {}
+exec((REPO / "src" / "ap_modding" / "version.py").read_text(encoding="utf-8"), _version_ns)
+VERSION = _version_ns["VERSION"]
 BLENDER_SCRIPTS = (
     "ap_mod_tools.py",
     "ap_editor.py",
@@ -28,6 +33,7 @@ BLENDER_SCRIPTS = (
     "open_character.py",
     "bake_walk.py",
     "apply_preset.py",
+    "validate_character.py",
 )
 BLENDER_SKIP = ("blender.pdb",)  # debug symbols (blender.exe links every DLL: keep them)
 DEPENDENCIES = ("numpy>=1.26", "pycryptodome>=3.20", "UnityPy>=1.25.4,<2")
@@ -106,7 +112,69 @@ def copy_blender(source: Path, out: Path) -> None:
     (out / "portable").mkdir(exist_ok=True)  # Blender keeps its settings here, not in AppData
 
 
+def _sha256(path: Path) -> str:
+    value = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            value.update(block)
+    return value.hexdigest()
+
+
+def write_manifest(root: Path, version: str) -> Path:
+    """Hash every program-owned file. Workspace is deliberately outside the update set."""
+    files = []
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or path.name == "release.json":
+            continue
+        relative = path.relative_to(root)
+        if relative.parts[0].casefold() == "workspace":
+            continue
+        files.append(
+            {"path": relative.as_posix(), "size": path.stat().st_size, "sha256": _sha256(path)}
+        )
+    target = root / "release.json"
+    target.write_text(
+        json.dumps({"schema": 1, "version": version, "files": files}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return target
+
+
+def validate_release(root: Path, version: str) -> None:
+    """Fail closed on missing runtime data, leaked workspace data, or corrupt hashes."""
+    allowed_workspace = {Path("workspace/characters/names.json")}
+    workspace_files = {
+        path.relative_to(root) for path in (root / "workspace").rglob("*") if path.is_file()
+    }
+    leaked = sorted(workspace_files - allowed_workspace)
+    if leaked:
+        raise RuntimeError("release contains user workspace files: " + ", ".join(map(str, leaked)))
+    required = (
+        root / "AP Mod Launcher.exe",
+        root / "english" / "strings.translatable.jsonl",
+        root / "english" / "ui_text.json",
+        root / "english" / "startup_text.json",
+        root / "Update existing install.bat",
+        root / "tools" / "update_install.py",
+    )
+    missing = [str(path.relative_to(root)) for path in required if not path.is_file()]
+    if missing:
+        raise RuntimeError("release is missing: " + ", ".join(missing))
+    manifest = json.loads((root / "release.json").read_text(encoding="utf-8"))
+    if manifest.get("version") != version:
+        raise RuntimeError("release manifest has the wrong version")
+    for entry in manifest["files"]:
+        relative = Path(*Path(entry["path"]).parts)
+        if relative.parts[0].casefold() == "workspace":
+            raise RuntimeError(f"release update manifest targets workspace: {relative}")
+        path = root / relative
+        if path.stat().st_size != entry["size"] or _sha256(path) != entry["sha256"]:
+            raise RuntimeError(f"release manifest verification failed: {relative}")
+
+
 def build(version: str, blender: Path, dist: Path = REPO / "dist") -> Path:
+    if version != VERSION:
+        raise ValueError(f"release version is {VERSION}; refusing mismatched build {version}")
     name = f"AP-Mod-Launcher-{version}"
     root = dist / name
     if root.exists():
@@ -171,6 +239,11 @@ def build(version: str, blender: Path, dist: Path = REPO / "dist") -> Path:
         shutil.copy2(REPO / f, root / f)
     shutil.copy2(REPO / "tools" / "release" / "README.txt", root / "README.txt")
     shutil.copy2(REPO / "tools" / "release" / "THIRD-PARTY.txt", root / "THIRD-PARTY.txt")
+    (root / "tools").mkdir()
+    shutil.copy2(REPO / "tools" / "update_install.py", root / "tools" / "update_install.py")
+    shutil.copy2(REPO / "tools" / "release" / "UPDATE.bat", root / "Update existing install.bat")
+    write_manifest(root, version)
+    validate_release(root, version)
 
     print("zip")
     archive = dist / f"{name}.zip"
@@ -189,7 +262,7 @@ def build(version: str, blender: Path, dist: Path = REPO / "dist") -> Path:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--version", default="0.9.9")
+    parser.add_argument("--version", default=VERSION)
     parser.add_argument(
         "--blender", type=Path, default=Path("C:/Program Files/Blender Foundation/Blender 5.3")
     )

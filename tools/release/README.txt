@@ -19,6 +19,15 @@ FIRST START
    launcher shows how far it is).
 
 
+UPDATING WITHOUT REBUILDING YOUR LIBRARY
+1. Extract the new release to a temporary folder and close AP Mod Launcher.
+2. Drag your existing AP Mod Launcher folder onto "Update existing install.bat" in the
+   new folder.
+3. Only changed program files are replaced. The complete workspace folder—including
+   prepared characters, edits, mods, presets, backgrounds and settings—is preserved.
+   A game-file scan or character rebuild only happens when the game itself changed.
+
+
 EDIT A CHARACTER
 1. Choose a character and outfit under "Edit a character" and press Edit.
 2. The editor opens:

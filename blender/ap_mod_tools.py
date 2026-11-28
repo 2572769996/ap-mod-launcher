@@ -40,7 +40,7 @@ Chest settings are the game's chest component, which also moves the ears.
 bl_info = {
     "name": "AP Mod Tools",
     "author": "AP-Modding",
-    "version": (0, 8, 4),
+    "version": (0, 9, 10),
     "blender": (4, 2, 0),
     "location": "3D View > Sidebar (N) > AP Mod",
     "description": "Body sliders, jiggle zones, motion preview and mod export for Azur Promilia",
@@ -265,6 +265,7 @@ STRONG_TEST = {
 MESH_REGISTRY = "ap_known_meshes"  # scene property: every game mesh seen (JSON)
 
 _cache: dict = {}
+_capabilities: dict | None = None
 _motions: dict = {}
 _motion_items: list = []
 
@@ -338,6 +339,7 @@ def mesh_data(obj):
         weights[side] = np.clip(w, 0, 1)
     entry = {
         "n": n,
+        "part": obj.get("ap_part", ""),
         "base": base,
         "nrm": nrm,
         "group": group,
@@ -368,7 +370,8 @@ class Mound:
         return d @ self.N, d @ self.L, d @ self.U
 
 
-def breast_mound(side, scale):
+def breast_mound(side, scale, lm=None):
+    """Chest frame from native breast weights, or from torso geometry on simpler rigs."""
     pts, ws = [], []
     for obj in shaped_meshes():
         data = mesh_data(obj)
@@ -377,7 +380,7 @@ def breast_mound(side, scale):
         pts.append(data["base"][sel])
         ws.append(w[sel])
     if not pts or sum(len(p) for p in pts) < 20:
-        return None
+        return geometric_breast_mound(side, scale, lm)
     pts, ws = np.concatenate(pts), np.concatenate(ws)
     rim = pts[(ws > 0.02) & (ws < 0.3)]
     core = pts[ws > 0.6] if (ws > 0.6).sum() > 10 else pts[ws > 0.3]
@@ -397,6 +400,54 @@ def breast_mound(side, scale):
     return m
 
 
+def geometric_breast_mound(side, scale, lm=None):
+    """Find a symmetric chest surface without relying on breast vertex groups.
+
+    Bodies 01-03 are skinned to the torso only. Their spine landmarks still define the
+    chest reliably; front-facing, body-weighted outfit vertices determine its depth. The
+    same spatial frame then moves skin and clothing together.
+    """
+    lm = lm or landmarks()
+    sx = 1.0 if side == "L" else -1.0
+    spine1 = lm["spine1"]
+    chest_z = spine1[2] - 0.018 * scale
+    torso_y = (lm["spine"][1] + spine1[1]) * 0.5
+    base = np.array([sx * 0.055 * scale, torso_y, chest_z])
+    candidates = []
+    for obj in shaped_meshes():
+        if "_cloth_" not in obj.get("ap_part", ""):
+            continue
+        data = mesh_data(obj)
+        P, N = data["base"], data["nrm"]
+        body = body_fraction(obj)
+        select = (
+            (body > 0.5)
+            & (sx * P[:, 0] > 0.012 * scale)
+            & (sx * P[:, 0] < 0.15 * scale)
+            & (np.abs(P[:, 2] - chest_z) < 0.085 * scale)
+            & ((N @ np.array([0.0, -1.0, 0.0])) > 0.12)
+        )
+        if select.any():
+            candidates.append(P[select])
+    if not candidates:
+        return None
+    points = np.concatenate(candidates)
+    depth = torso_y - points[:, 1]
+    depth = depth[depth > 0.005 * scale]
+    if len(depth) < 12:
+        return None
+    hmax = max(float(np.percentile(depth, 85)), 0.035 * scale)
+    return Mound(
+        base,
+        [0.0, -1.0, 0.05],
+        [sx, 0.0, 0.0],
+        0.075 * scale,
+        0.075 * scale,
+        hmax,
+        b_down=0.065 * scale,
+    )
+
+
 def landmarks():
     arm = skeleton()
 
@@ -407,13 +458,17 @@ def landmarks():
     hips = g("Hips")
     lowback = g("LowerBack", hips + [0, 0, 0.07])
     spine = g("Spine", lowback + [0, 0, 0.1])
+    spine1 = g("Spine1", spine + [0, 0, 0.1])
+    neck = g("Neck", spine1 + [0, 0, 0.12])
     upleg = g("LeftUpLeg", hips + [0.08, 0, 0])
     knee = g("LeftLeg", upleg - [0, 0, 0.42])
-    height = max(o.dimensions.z for o in game_meshes()) or 1.7
+    height = max(np.ptp(mesh_data(o)["base"][:, 2]) for o in shaped_meshes()) or 1.7
     return {
         "hips": hips,
         "lowback": lowback,
         "spine": spine,
+        "spine1": spine1,
+        "neck": neck,
         "upleg": upleg,
         "knee": knee,
         "k": height / 1.7,
@@ -425,7 +480,7 @@ def body_frames():
     k = lm["k"]
     frames = {"lm": lm}
     for side in ("L", "R"):
-        frames[f"chest_{side}"] = breast_mound(side, k)
+        frames[f"chest_{side}"] = breast_mound(side, k, lm)
         sx = 1.0 if side == "L" else -1.0
         hips, upleg = lm["hips"], lm["upleg"]
         base = np.array([sx * abs(upleg[0]) * 0.85, hips[1] + 0.01 * k, hips[2] - 0.09 * k])
@@ -436,6 +491,34 @@ def body_frames():
     belly_base = np.array([0, lm["lowback"][1], (lm["hips"][2] + lm["lowback"][2]) / 2 + 0.02 * k])
     frames["belly"] = Mound(belly_base, [0, -1, 0], [1, 0, 0], 0.11 * k, 0.10 * k, 0.10 * k)
     return frames
+
+
+def model_capabilities(refresh=False):
+    """Features the opened outfit can actually support; UI and export share this."""
+    global _capabilities
+    if _capabilities is not None and not refresh:
+        return _capabilities
+    arm = skeleton()
+    names = [b.name for b in arm.data.bones] if arm else []
+
+    def removable(keyword):
+        if any(removable_bone(name, keyword) for name in names):
+            return True
+        return any(
+            keyword in obj.get("ap_mesh_name", "").lower()
+            or any(removable_bone(group.name, keyword) for group in obj.vertex_groups)
+            for obj in shaped_meshes()
+        )
+
+    frames = body_frames() if arm and shaped_meshes() else {}
+    _capabilities = {
+        "chest_shape": all(frames.get(f"chest_{side}") is not None for side in ("L", "R")),
+        "native_chest": any(name in names for name in ("LeftInnerBreast", "RightInnerBreast")),
+        "skirt": removable("skirt"),
+        "tail": removable("tail"),
+    }
+    _capabilities["clothes"] = _capabilities["skirt"] or _capabilities["tail"]
+    return _capabilities
 
 
 # =========================================================================== deformers
@@ -585,7 +668,7 @@ def displacement(P, data, s, frames):
     d = np.zeros_like(P)
     for side, sx in (("L", 1.0), ("R", -1.0)):
         chest = frames[f"chest_{side}"]
-        if chest is not None:
+        if chest is not None and "_cloth_" in data["part"]:
             h = chest.coords(P)[0]
             mask = np.maximum(smoothstep(0.0, 0.5, data["w"][side]), 0.8 * footprint(P, chest))
             d += grow_mound(P, N, chest, mask, s["chest_size"], s["chest_lift"], s["chest_shape"])
@@ -1285,13 +1368,86 @@ def rest_matrices(arm):
     return {b.name: np.array(b.matrix_local) for b in arm.data.bones}
 
 
+def _rotation_between(source, target):
+    """Smallest 3x3 rotation taking one direction to another."""
+    a, b = unit(np.asarray(source, dtype=float)), unit(np.asarray(target, dtype=float))
+    v = np.cross(a, b)
+    c = float(np.clip(a @ b, -1.0, 1.0))
+    s = np.linalg.norm(v)
+    if s < 1e-8:
+        if c > 0:
+            return np.eye(3)
+        helper = np.array([1.0, 0.0, 0.0]) if abs(a[0]) < 0.8 else np.array([0.0, 1.0, 0.0])
+        v = unit(np.cross(a, helper))
+        return -np.eye(3) + 2.0 * np.outer(v, v)
+    k = np.array([[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]])
+    return np.eye(3) + k + k @ k * ((1.0 - c) / (s * s))
+
+
+def normalize_initial_orientation(world, rest, index):
+    """Repair clips whose first whole-body pose is exported on a different up axis.
+
+    Some body-01 clips begin nearly horizontal even though their skeleton rest pose is
+    upright. A single world correction around the moving hips preserves every local bone
+    animation while bringing that clip back to the target skeleton's rest orientation.
+    """
+    hips, head = index.get("Hips"), index.get("Head")
+    if hips is None or head is None:
+        return world
+    rest_axis = rest[head, :3, 3] - rest[hips, :3, 3]
+    first_axis = world[0, head, :3, 3] - world[0, hips, :3, 3]
+    if unit(rest_axis) @ unit(first_axis) >= 0.5:  # normal animation lean: leave it intact
+        return world
+    turn = _rotation_between(first_axis, rest_axis)
+    fixed = world.copy()
+    pivots = fixed[:, hips, :3, 3].copy()
+    fixed[:, :, :3, 3] = (
+        np.einsum("ij,fbj->fbi", turn, fixed[:, :, :3, 3] - pivots[:, None, :])
+        + pivots[:, None, :]
+    )
+    fixed[:, :, :3, :3] = np.einsum("ij,fbjk->fbik", turn, fixed[:, :, :3, :3])
+    return fixed
+
+
+def normalize_target_orientation(poses, rest):
+    """Last-resort global alignment after retargeting, in the target skeleton's basis."""
+    if "Hips" not in poses or "Head" not in poses:
+        return poses
+    rest_axis = rest["Head"][:3, 3] - rest["Hips"][:3, 3]
+    first_axis = poses["Head"][0, :3, 3] - poses["Hips"][0, :3, 3]
+    if unit(rest_axis) @ unit(first_axis) >= 0.5:
+        return poses
+    turn = _rotation_between(first_axis, rest_axis)
+    pivots = poses["Hips"][:, :3, 3].copy()
+    for name, mats in list(poses.items()):
+        fixed = mats.copy()
+        fixed[:, :3, 3] = (
+            np.einsum("ij,fj->fi", turn, fixed[:, :3, 3] - pivots) + pivots
+        )
+        fixed[:, :3, :3] = np.einsum("ij,fjk->fik", turn, fixed[:, :3, :3])
+        poses[name] = fixed
+    return poses
+
+
 def motion_poses(arm, motion, loops):
-    """Armature-space pose matrices for every bone and frame (before jiggle)."""
+    """Retarget source local animation deltas onto this armature's rest pose.
+
+    Applying source world-space deltas directly assumes every body has the same rest-axis
+    basis. Body 01 disproves that assumption. Local deltas preserve each target body's
+    own hips/spine orientation and recursively rebuild a coherent world pose.
+    """
     rest = rest_matrices(arm)
     names = [str(n) for n in motion["names"]]
     index = {n: i for i, n in enumerate(names)}
-    world = np.tile(motion["world"], (loops, 1, 1, 1))
-    frames = len(world)
+    source_world = np.einsum(
+        "ij,fbjk,kl->fbil",
+        C,
+        np.tile(motion["world"], (loops, 1, 1, 1)),
+        C_INV,
+    )
+    source_rest = np.einsum("ij,bjk,kl->bil", C, motion["rest_world"], C_INV)
+    source_world = normalize_initial_orientation(source_world, source_rest, index)
+    frames = len(source_world)
     poses = {}
     order = []
 
@@ -1306,15 +1462,50 @@ def motion_poses(arm, motion, loops):
     for bone in order:
         i = index.get(bone.name)
         if i is not None:
-            rest_game = C @ motion["rest_world"][i] @ C_INV
-            anim = np.einsum("ij,fjk,kl->fil", C, world[:, i], C_INV)
-            poses[bone.name] = anim @ np.linalg.inv(rest_game) @ rest[bone.name]
+            parent_name = bone.parent.name if bone.parent else ""
+            pi = index.get(parent_name)
+            if pi is None:
+                source_rest_local = source_rest[i]
+                source_anim_local = source_world[:, i]
+                target_rest_local = rest[bone.name]
+                target_parent_pose = None
+            else:
+                source_rest_local = np.linalg.inv(source_rest[pi]) @ source_rest[i]
+                source_anim_local = np.linalg.inv(source_world[:, pi]) @ source_world[:, i]
+                target_rest_local = np.linalg.inv(rest[parent_name]) @ rest[bone.name]
+                target_parent_pose = poses[parent_name]
+            delta = np.linalg.inv(source_rest_local) @ source_anim_local
+            target_local = target_rest_local @ delta
+            poses[bone.name] = (
+                target_local if target_parent_pose is None else target_parent_pose @ target_local
+            )
         elif bone.parent is not None and bone.parent.name in poses:
             rel = np.linalg.inv(rest[bone.parent.name]) @ rest[bone.name]
             poses[bone.name] = poses[bone.parent.name] @ rel
         else:
             poses[bone.name] = np.tile(rest[bone.name], (frames, 1, 1))
-    return poses, frames, order
+    return normalize_target_orientation(poses, rest), frames, order
+
+
+def validate_poses(poses, rest):
+    """Reject a broken retarget instead of writing a sideways/detached preview action."""
+    if not poses or any(not np.isfinite(mats).all() for mats in poses.values()):
+        raise ValueError("Motion contains invalid transforms")
+    if "Hips" not in poses or "Head" not in poses:
+        return
+    rest_axis = rest["Head"][:3, 3] - rest["Hips"][:3, 3]
+    rest_height = np.linalg.norm(rest_axis)
+    if rest_height < 1e-5:
+        return
+    axis = poses["Head"][:, :3, 3] - poses["Hips"][:, :3, 3]
+    distance = np.linalg.norm(axis, axis=1)
+    upright = axis @ unit(rest_axis) / np.maximum(distance, 1e-9)
+    if distance.min() < 0.55 * rest_height or distance.max() > 1.55 * rest_height:
+        raise ValueError("Motion separates the head from the body")
+    # A jump/evade may intentionally turn later; the first frame is the retarget sanity
+    # check that catches the body-01 sideways-at-open failure.
+    if upright[0] < 0.2:
+        raise ValueError("Motion retarget starts away from this body's rest orientation")
 
 
 TEST_MOTIONS = {
@@ -1492,6 +1683,7 @@ def bake_preview(arm, scene, motion_key):
             motion = dict(motion, world=np.concatenate([world, hold]))
             loops = 1
         poses, frames, order = motion_poses(arm, motion, loops)
+    validate_poses(poses, rest_matrices(arm))
     speed = scene.ap_preview_speed
     if speed < 0.999:  # slow motion: same physics, sampled finer, played at the same fps
         out_frames = int(round((frames - 1) / speed)) + 1
@@ -1583,7 +1775,11 @@ def write_action(arm, name, basis, frames):
 
 
 def stop_preview(arm):
-    if arm.animation_data:
+    if arm is None:
+        return
+    if arm.animation_data and arm.animation_data.action:
+        if arm.animation_data.action.name != "AP_preview":
+            return
         arm.animation_data.action = None
     for pb in arm.pose.bones:
         pb.matrix_basis = Matrix.Identity(4)
@@ -1621,6 +1817,10 @@ def autoload_motions(reload=False):
 
 @bpy.app.handlers.persistent
 def _on_file_loaded(_dummy=None):
+    global _capabilities
+    _cache.clear()
+    _capabilities = None
+    stop_preview(skeleton())
     autoload_motions(reload=True)
 
 
@@ -1764,9 +1964,12 @@ def export_mod(name, out_root):
                     "amount": getattr(scene, f"ap_ja_{zone}"),
                 }
             )
+    capabilities = model_capabilities()
     physics = {}
     chest = {k: getattr(scene, f"ap_phys_chest_{k}") for k in CHEST_KEYS}
-    if any(abs(v - GAME_CHEST[k]) > 1e-6 for k, v in chest.items()):
+    if capabilities["native_chest"] and any(
+        abs(v - GAME_CHEST[k]) > 1e-6 for k, v in chest.items()
+    ):
         physics["chest"] = game_physics(scene, "chest", CHEST_KEYS)
     for zone in ZONES:
         if any(z == zone for z, _, _ in zone_groups):
@@ -1788,10 +1991,10 @@ def export_mod(name, out_root):
         "jiggle": jiggle,
         "physics": physics,
     }
-    if abs(scene.ap_skirt_length - 1.0) > 1e-6:
+    if capabilities["skirt"] and abs(scene.ap_skirt_length - 1.0) > 1e-6:
         manifest["skirt_length"] = scene.ap_skirt_length
     for keyword in ("skirt", "tail"):
-        if getattr(scene, f"ap_remove_{keyword}"):
+        if capabilities[keyword] and getattr(scene, f"ap_remove_{keyword}"):
             manifest[f"remove_{keyword}"] = True
     with open(os.path.join(out, "mod.json"), "w", encoding="utf-8") as fh:
         json.dump(manifest, fh, indent=2)
@@ -1935,6 +2138,7 @@ class AP_OT_setup(bpy.types.Operator):
     bl_description = "Prepare the character for the body sliders"
 
     def execute(self, context):
+        global _capabilities
         if skeleton() is None or not shaped_meshes():
             self.report({"ERROR"}, "Open an exported character first")
             return {"CANCELLED"}
@@ -1944,10 +2148,13 @@ class AP_OT_setup(bpy.types.Operator):
         for obj in shaped_meshes():
             ensure_keys(obj)
         _cache.clear()
+        _capabilities = None
         remember_meshes(context.scene)
         migrate_zones()
         context.scene.ap_ready = True
         recompute()
+        if not model_capabilities()["native_chest"] and context.scene.ap_phys_part == "chest":
+            context.scene.ap_phys_part = "butt"
         return {"FINISHED"}
 
 
@@ -2036,7 +2243,12 @@ class AP_OT_preview(bpy.types.Operator):
             self.report({"ERROR"}, "Load game motions first")
             return {"CANCELLED"}
         arm = skeleton()
-        frames = bake_preview(arm, scene, key)
+        try:
+            frames = bake_preview(arm, scene, key)
+        except (ValueError, np.linalg.LinAlgError) as exc:
+            stop_preview(arm)
+            self.report({"ERROR"}, f"Motion cannot be previewed safely: {exc}")
+            return {"CANCELLED"}
         if not bpy.app.background and context.screen and not context.screen.is_animation_playing:
             bpy.ops.screen.animation_play()
         self.report({"INFO"}, f"Previewing {frames} frames")
@@ -2090,6 +2302,7 @@ class AP_PT_panel(bpy.types.Panel):
         if not scene.ap_ready:
             layout.operator("ap.setup_shaping", icon="PLAY")
             return
+        capabilities = model_capabilities()
         box = layout.box()
         box.label(text="Presets", icon="PRESET")
         row = box.row(align=True)
@@ -2101,19 +2314,30 @@ class AP_PT_panel(bpy.types.Panel):
         for group in GROUPS:
             box = layout.box()
             box.label(text=group, icon="MOD_SMOOTH")
+            if group == "Chest" and not capabilities["chest_shape"]:
+                box.label(text="Chest shaping is unavailable for this outfit", icon="INFO")
+                continue
             for key, spec in SLIDERS.items():
-                if spec[4] == group:
+                if spec[4] == group and (group != "Clothes" or capabilities["skirt"]):
                     box.prop(scene, f"ap_{key}", text=spec[0], slider=True)
             if group == "Clothes":
-                box.prop(scene, "ap_hide_skirt", text="Hide skirt (Blender only)")
-                row = box.row()
-                row.prop(scene, "ap_remove_skirt", text="Remove skirt in game")
-                row.prop(scene, "ap_remove_tail", text="Remove tail in game")
+                if capabilities["skirt"]:
+                    box.prop(scene, "ap_hide_skirt", text="Hide skirt (Blender only)")
+                    box.prop(scene, "ap_remove_skirt", text="Remove skirt in game")
+                else:
+                    box.label(text="This outfit has no skirt controls", icon="INFO")
+                if capabilities["tail"]:
+                    box.prop(scene, "ap_remove_tail", text="Remove tail in game")
+                if not capabilities["clothes"]:
+                    box.label(text="No removable skirt or tail was found", icon="INFO")
         layout.operator("ap.reset_sliders", icon="LOOP_BACK")
 
         box = layout.box()
         box.label(text="Jiggle zones", icon="FORCE_HARMONIC")
-        box.label(text="Chest: built into the game", icon="CHECKMARK")
+        if capabilities["native_chest"]:
+            box.label(text="Chest physics: built into the game", icon="CHECKMARK")
+        else:
+            box.label(text="This outfit has no native chest physics", icon="INFO")
         for zone, (label, _, _) in ZONES.items():
             on = getattr(scene, f"ap_jz_{zone}")
             row = box.row(align=True)
@@ -2131,25 +2355,33 @@ class AP_PT_panel(bpy.types.Panel):
         sub.label(text="Physics (each part has its own)")
         sub.row().prop(scene, "ap_phys_part", expand=True)
         part = scene.ap_phys_part
+        supported_physics = part != "chest" or capabilities["native_chest"]
+        controls = sub.column()
+        controls.enabled = supported_physics
         for key, spec in PHYSICS.items():
             if part == "chest" and key in ("limit", "reach"):
                 continue
             if key == "bounce" and part != "thighs":
                 continue
             if key == "limit":
-                sub.prop(scene, f"ap_phys_{part}_axis", text="Limit")
-                sub.prop(scene, f"ap_phys_{part}_limit", text="Allowed", slider=True)
+                controls.prop(scene, f"ap_phys_{part}_axis", text="Limit")
+                controls.prop(scene, f"ap_phys_{part}_limit", text="Allowed", slider=True)
                 continue
-            sub.prop(scene, f"ap_phys_{part}_{key}", text=spec[0], slider=True)
-        if part == "chest":
+            controls.prop(scene, f"ap_phys_{part}_{key}", text=spec[0], slider=True)
+        if part == "chest" and not supported_physics:
+            sub.label(text="Chest physics is unavailable on this rig", icon="INFO")
+        elif part == "chest":
             sub.label(text="Chest settings also move the ears", icon="INFO")
         elif not getattr(scene, f"ap_jz_{part}"):
             sub.label(text=f"{part.capitalize()} jiggle is off", icon="INFO")
-        feel = spring_feel(
-            getattr(scene, f"ap_phys_{part}_spring"), getattr(scene, f"ap_phys_{part}_damping")
-        )
-        sub.label(text=feel, icon="FORCE_HARMONIC")
+        if supported_physics:
+            feel = spring_feel(
+                getattr(scene, f"ap_phys_{part}_spring"),
+                getattr(scene, f"ap_phys_{part}_damping"),
+            )
+            sub.label(text=feel, icon="FORCE_HARMONIC")
         row = sub.row(align=True)
+        row.enabled = supported_physics
         row.operator("ap.physics_default", icon="LOOP_BACK")
         row.operator("ap.physics_strong", icon="FORCE_HARMONIC")
 

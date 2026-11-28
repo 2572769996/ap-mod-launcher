@@ -42,8 +42,16 @@ INCLUDE = (
     "blender/*.py",
     "tools/build_release.py",
     "tools/export_public.py",
+    "tools/update_install.py",
+    "tools/publish_release.py",
     "tools/update_english.py",
     "tools/release/*.txt",
+    "tools/release/*.bat",
+    "english/client-*.json",
+    "english/README.md",
+    "english/startup_text.json",
+    "english/strings.*.jsonl",
+    "english/ui_text.json",
     "tests/*.py",
 )
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")

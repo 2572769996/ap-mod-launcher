@@ -194,7 +194,7 @@ namespace ApModding.Launcher {
     }
 
     sealed class Edit {
-        public string Name, Summary, Character, Id, Source;
+        public string Name, Summary, Character, Id, ArtId, Source;
         public string[] Outfit;
         public double Modified;
         public ToggleButton Row;
@@ -286,7 +286,7 @@ namespace ApModding.Launcher {
                 if (item == null) return;
                 var data = (Dictionary<string, object>)item.Tag;
                 settings.Character = Backend.Text(data, "id") + "/" + Backend.Text(data, "skin");
-                if (ready) { Save(); ShowCharacter(Backend.Text(data, "id")); }
+                if (ready) { Save(); ShowCharacter(Backend.Text(data, "art_id")); }
             };
             Window.KeyDown += (s, e) => { if (e.Key == Key.Escape && Element<Grid>("SettingsOverlay").Visibility == Visibility.Visible) ShowSettings(false); };
             Window.Activated += async (s, e) => {   // new exports appear
@@ -396,7 +396,7 @@ namespace ApModding.Launcher {
             installed = state.ContainsKey("installed") ? state["installed"] as Dictionary<string, object> : null;
             englishAvailable = Backend.Text(state, "english") == "True";
             Toggle("EnglishToggle").IsEnabled = englishAvailable;
-            if (!englishAvailable) Text("EnglishNote", "Translation data not found in workspace\\english");
+            Text("EnglishNote", Backend.Text(state, "english_note"));
             Element<ToggleButton>("EnglishToggle").ToolTip = Backend.Text(state, "credits");
             var current = Selection();
             if (first) {
@@ -415,7 +415,7 @@ namespace ApModding.Launcher {
                 settings.Chosen = true;
             }
             var list = Backend.List(state, "mods").OfType<Dictionary<string, object>>().Select(m => new Edit {
-                Name = Backend.Text(m, "name"), Summary = Backend.Text(m, "summary"), Character = Backend.Text(m, "character"), Id = Backend.Text(m, "id"), Source = Backend.Text(m, "source"),
+                Name = Backend.Text(m, "name"), Summary = Backend.Text(m, "summary"), Character = Backend.Text(m, "character"), Id = Backend.Text(m, "id"), ArtId = Backend.Text(m, "art_id"), Source = Backend.Text(m, "source"),
                 Outfit = Backend.List(m, "outfit").Select(o => (string)o).ToArray(),
                 Modified = Double.Parse(Backend.Text(m, "mtime") == "" ? "0" : Backend.Text(m, "mtime"), CultureInfo.InvariantCulture)
             }).ToList();
@@ -449,7 +449,7 @@ namespace ApModding.Launcher {
                 }
                 var row = new ToggleButton { Style = (Style)Window.FindResource("Switch"), Content = content, Margin = new Thickness(0, 6, 0, 0), IsChecked = ticked.Contains(edit.Name), ToolTip = edit.Name + "\n" + edit.Summary };
                 var current = edit;
-                row.Checked += (s, e) => { if (syncing) return; ticked.Add(current.Name); OnePerOutfit(current); ShowCharacter(current.Id); UpdateState(); };
+                row.Checked += (s, e) => { if (syncing) return; ticked.Add(current.Name); OnePerOutfit(current); ShowCharacter(current.ArtId); UpdateState(); };
                 row.Unchecked += (s, e) => { if (syncing) return; ticked.Remove(current.Name); UpdateState(); };
                 edit.Row = row; edits.Add(edit); panel.Children.Add(row);
             }
