@@ -39,6 +39,21 @@ def snapshot():
     return out
 
 
+def reference_limb_poses(motion, rest):
+    """Known-good world-delta mapping used before the 0.9.10 local-axis regression."""
+    names = [str(name) for name in motion["names"]]
+    index = {name: i for i, name in enumerate(names)}
+    out = {}
+    for name in ("Hips", "Head", "LeftHand", "RightHand", "LeftFoot", "RightFoot"):
+        i = index.get(name)
+        if i is None or name not in rest:
+            continue
+        source_rest = mod.C @ motion["rest_world"][i] @ mod.C_INV
+        source_anim = np.einsum("ij,fjk,kl->fil", mod.C, motion["world"][:, i], mod.C_INV)
+        out[name] = source_anim @ np.linalg.inv(source_rest) @ rest[name]
+    return mod.normalize_target_orientation(out, rest)
+
+
 try:
     mod.stop_preview(arm)
     scene.frame_set(1)
@@ -91,6 +106,13 @@ try:
         try:
             poses, _frames, _order = mod.motion_poses(arm, motion, 1)
             mod.validate_poses(poses, rest)
+            expected = reference_limb_poses(motion, rest)
+            for name, matrices in expected.items():
+                error = float(np.max(np.abs(poses[name] - matrices)))
+                if error > 1e-5:
+                    failures.append(
+                        f"motion {key}: {name} uses the wrong animation axis ({error:.3g})"
+                    )
         except Exception as exc:
             failures.append(f"motion {key}: {exc}")
     print(f"AP motions: {count} coherent")

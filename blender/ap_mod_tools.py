@@ -40,7 +40,7 @@ Chest settings are the game's chest component, which also moves the ears.
 bl_info = {
     "name": "AP Mod Tools",
     "author": "AP-Modding",
-    "version": (0, 9, 11),
+    "version": (0, 9, 12),
     "blender": (4, 2, 0),
     "location": "3D View > Sidebar (N) > AP Mod",
     "description": "Body sliders, jiggle zones, motion preview and mod export for Azur Promilia",
@@ -1384,33 +1384,8 @@ def _rotation_between(source, target):
     return np.eye(3) + k + k @ k * ((1.0 - c) / (s * s))
 
 
-def normalize_initial_orientation(world, rest, index):
-    """Repair clips whose first whole-body pose is exported on a different up axis.
-
-    Some body-01 clips begin nearly horizontal even though their skeleton rest pose is
-    upright. A single world correction around the moving hips preserves every local bone
-    animation while bringing that clip back to the target skeleton's rest orientation.
-    """
-    hips, head = index.get("Hips"), index.get("Head")
-    if hips is None or head is None:
-        return world
-    rest_axis = rest[head, :3, 3] - rest[hips, :3, 3]
-    first_axis = world[0, head, :3, 3] - world[0, hips, :3, 3]
-    if unit(rest_axis) @ unit(first_axis) >= 0.5:  # normal animation lean: leave it intact
-        return world
-    turn = _rotation_between(first_axis, rest_axis)
-    fixed = world.copy()
-    pivots = fixed[:, hips, :3, 3].copy()
-    fixed[:, :, :3, 3] = (
-        np.einsum("ij,fbj->fbi", turn, fixed[:, :, :3, 3] - pivots[:, None, :])
-        + pivots[:, None, :]
-    )
-    fixed[:, :, :3, :3] = np.einsum("ij,fbjk->fbik", turn, fixed[:, :, :3, :3])
-    return fixed
-
-
 def normalize_target_orientation(poses, rest):
-    """Last-resort global alignment after retargeting, in the target skeleton's basis."""
+    """Align a globally sideways source clip without changing its articulated pose."""
     if "Hips" not in poses or "Head" not in poses:
         return poses
     rest_axis = rest["Head"][:3, 3] - rest["Hips"][:3, 3]
@@ -1430,24 +1405,19 @@ def normalize_target_orientation(poses, rest):
 
 
 def motion_poses(arm, motion, loops):
-    """Retarget source local animation deltas onto this armature's rest pose.
+    """Map each source bone's world-space animation delta onto the target rest pose.
 
-    Applying source world-space deltas directly assumes every body has the same rest-axis
-    basis. Body 01 disproves that assumption. Local deltas preserve each target body's
-    own hips/spine orientation and recursively rebuild a coherent world pose.
+    The exported game matrices use a common world basis. Rebuilding them recursively as
+    local deltas changes the axes of articulated bones: forward leg motion becomes lateral
+    motion, and arms inherit leg-like rotations. Preserve the proven per-bone world delta,
+    then apply one rigid whole-body correction only when a clip is globally sideways (the
+    body-01 case). That correction cannot distort the pose or swap limb axes.
     """
     rest = rest_matrices(arm)
     names = [str(n) for n in motion["names"]]
     index = {n: i for i, n in enumerate(names)}
-    source_world = np.einsum(
-        "ij,fbjk,kl->fbil",
-        C,
-        np.tile(motion["world"], (loops, 1, 1, 1)),
-        C_INV,
-    )
-    source_rest = np.einsum("ij,bjk,kl->bil", C, motion["rest_world"], C_INV)
-    source_world = normalize_initial_orientation(source_world, source_rest, index)
-    frames = len(source_world)
+    world = np.tile(motion["world"], (loops, 1, 1, 1))
+    frames = len(world)
     poses = {}
     order = []
 
@@ -1462,23 +1432,9 @@ def motion_poses(arm, motion, loops):
     for bone in order:
         i = index.get(bone.name)
         if i is not None:
-            parent_name = bone.parent.name if bone.parent else ""
-            pi = index.get(parent_name)
-            if pi is None:
-                source_rest_local = source_rest[i]
-                source_anim_local = source_world[:, i]
-                target_rest_local = rest[bone.name]
-                target_parent_pose = None
-            else:
-                source_rest_local = np.linalg.inv(source_rest[pi]) @ source_rest[i]
-                source_anim_local = np.linalg.inv(source_world[:, pi]) @ source_world[:, i]
-                target_rest_local = np.linalg.inv(rest[parent_name]) @ rest[bone.name]
-                target_parent_pose = poses[parent_name]
-            delta = np.linalg.inv(source_rest_local) @ source_anim_local
-            target_local = target_rest_local @ delta
-            poses[bone.name] = (
-                target_local if target_parent_pose is None else target_parent_pose @ target_local
-            )
+            source_rest = C @ motion["rest_world"][i] @ C_INV
+            source_anim = np.einsum("ij,fjk,kl->fil", C, world[:, i], C_INV)
+            poses[bone.name] = source_anim @ np.linalg.inv(source_rest) @ rest[bone.name]
         elif bone.parent is not None and bone.parent.name in poses:
             rel = np.linalg.inv(rest[bone.parent.name]) @ rest[bone.name]
             poses[bone.name] = poses[bone.parent.name] @ rel
