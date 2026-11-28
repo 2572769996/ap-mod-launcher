@@ -13,8 +13,8 @@ Edits are relative to the original data, so a mod contains no game meshes:
             jiggle child, so without jiggle the game's own skinning is unchanged. Older
             mods ("bones" in the npz): the zone bone takes weight from all bones.
 - "skirt_length": skirt chains (bones named *Skirt* under another skirt bone) are scaled
-            from their first bone: part bones, bind poses and the cloth physics (local
-            positions, selection positions) all get the new rest positions.
+            from their first bone. Part-bone and cloth-physics rest positions change;
+            original bind poses stay fixed so skinning visibly follows the changed chain.
 
 Physics (MagicaCloth2 BoneSpring, the system the game uses for the chest): every jiggle zone
 (butt, belly, thighs) gets its own BoneSpring component, cloned from the outfit's chest
@@ -979,18 +979,10 @@ class ModBuilder:
                     world = self.bone_world(bones)
                     if "_cloth_" in part_path and old_world is None:
                         old_world, new_world, changed = before, world, scaled
-                    mesh = self.loader.resolve(part, md["mesh"])
-                    if mesh is None:
-                        continue
-                    tree = self.tree(mesh)
-                    by_path = {zlib.crc32(self.bone_path(bones, h).encode()): h for h in world}
-                    for j, ph in enumerate(tree["m_BoneNameHashes"]):
-                        h = by_path.get(int(ph) & 0xFFFFFFFF)
-                        if h in skirt:
-                            tree["m_BindPose"][j] = mat_to(np.linalg.inv(world[h]))
-                    layout = VertexLayout(tree["m_VertexData"])
-                    buf = bytearray(tree["m_VertexData"]["m_DataSize"])
-                    self.refresh_bone_bounds(tree, layout, buf)
+                    # Do not rebuild m_BindPose from `world`: a rest transform multiplied
+                    # by its newly regenerated inverse bind pose is the identity, which
+                    # cancels the skirt-length change at render time. Keeping the original
+                    # inverse bind pose makes vertices follow the shortened/lengthened bones.
         if old_world is None:
             self.report.notes.append("skirt length: no skirt bones in this outfit")
             return

@@ -21,7 +21,7 @@ DEFAULT_ENGLISH = PROGRAM_DATA
 DEFAULT_STAGING = WORKSPACE / "staging" / "current"
 # Stored with every build: a build made by an older version of these tools is never reused
 # (raise it whenever the files the builder writes change).
-BUILDER = 4
+BUILDER = 5
 
 
 def list_mods(mods_dir: Path = DEFAULT_MODS) -> list[Path]:

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -198,6 +200,89 @@ def test_skirt_bones_scale_below_the_first_skirt_bone() -> None:
     skirt, scaled = ModBuilder.skirt_bones(bones)
     assert skirt == {crc_signed(f"LeftClothSkirtA0{i}") for i in (1, 2, 3)}
     assert scaled == {crc_signed("LeftClothSkirtA02"), crc_signed("LeftClothSkirtA03")}
+
+
+def test_skirt_length_keeps_original_bind_pose_so_the_mesh_visibly_moves() -> None:
+    """Regenerating inverse binds after scaling makes new_world @ new_bind == identity."""
+
+    def bone(name, parent, y):
+        return {
+            "boneName": name,
+            "boneHash": crc_signed(name),
+            "parentHash": crc_signed(parent),
+            "localPosition": {"x": 0.0, "y": y, "z": 0.0},
+            "localEulerAngles": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "localScale": {"x": 1.0, "y": 1.0, "z": 1.0},
+        }
+
+    bones = [
+        bone("Hips", "", 0.0),
+        bone("LeftClothSkirtA01", "Hips", 1.0),
+        bone("LeftClothSkirtA02", "LeftClothSkirtA01", 1.0),
+        bone("LeftClothSkirtA03", "LeftClothSkirtA02", 1.0),
+    ]
+    tip = crc_signed("LeftClothSkirtA03")
+    before = ModBuilder.bone_world(bones)
+    original_bind = np.linalg.inv(before[tip])
+    vertex = before[tip] @ np.array([0.0, 0.0, 0.0, 1.0])
+    _, scaled = ModBuilder.skirt_bones(bones)
+    for entry in bones:
+        if entry["boneHash"] in scaled:
+            entry["localPosition"] = {
+                axis: value * 0.5 for axis, value in entry["localPosition"].items()
+            }
+    after = ModBuilder.bone_world(bones)
+    visible = after[tip] @ original_bind @ vertex
+    cancelled = after[tip] @ np.linalg.inv(after[tip]) @ vertex
+    assert visible[1] == pytest.approx(2.0)
+    assert cancelled[1] == pytest.approx(3.0)  # the old implementation's no-op
+
+
+def test_apply_skirt_length_moves_the_rest_chain_without_touching_mesh_binds() -> None:
+    """The asset pass must only change part/physics rest data, never mesh bind poses."""
+
+    def bone(name, parent, y):
+        return {
+            "boneName": name,
+            "boneHash": crc_signed(name),
+            "parentHash": crc_signed(parent),
+            "localPosition": {"x": 0.0, "y": y, "z": 0.0},
+            "localEulerAngles": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "localScale": {"x": 1.0, "y": 1.0, "z": 1.0},
+        }
+
+    bones = [
+        bone("Hips", "", 0.0),
+        bone("LeftClothSkirtA01", "Hips", 1.0),
+        bone("LeftClothSkirtA02", "LeftClothSkirtA01", 1.0),
+        bone("LeftClothSkirtA03", "LeftClothSkirtA02", 1.0),
+    ]
+    part_path = "Assets/ResourcesAssets/Character/Part/ast_1_03_cloth_005_lod0.asset"
+    part = object()
+    builder = ModBuilder.__new__(ModBuilder)
+    builder.mod = {"parts": [part_path]}
+    builder.report = SimpleNamespace(notes=[])
+
+    def part_object(path):
+        if path == part_path:
+            return part
+        raise KeyError(path)
+
+    physics_calls = []
+    builder.part_object = part_object
+    builder.tree = lambda obj: {"meshDatas": [{"bones": bones}]}
+    builder.scale_cloth_chains = lambda *args: physics_calls.append(args)
+
+    # Deliberately do not provide builder.loader: the corrected pass never resolves or
+    # rewrites a mesh. The former bind-pose implementation would fail this test here.
+    builder.apply_skirt_length(0.5)
+
+    by_name = {entry["boneName"]: entry for entry in bones}
+    assert by_name["LeftClothSkirtA01"]["localPosition"]["y"] == 1.0
+    assert by_name["LeftClothSkirtA02"]["localPosition"]["y"] == 0.5
+    assert by_name["LeftClothSkirtA03"]["localPosition"]["y"] == 0.5
+    assert len(physics_calls) == 1
+    assert builder.report.notes == ["skirt length x0.50: 2 skirt bones moved"]
 
 
 def test_camera_fade_is_disabled_globally_without_disabling_collision() -> None:
