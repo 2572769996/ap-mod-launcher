@@ -17,7 +17,7 @@ Edits are relative to the original data, so a mod contains no game meshes:
             original bind poses stay fixed so skinning visibly follows the changed chain.
 
 Physics (MagicaCloth2 BoneSpring, the system the game uses for the chest): every jiggle zone
-(butt, belly, thighs) gets its own BoneSpring component, cloned from the outfit's chest
+(bust, butt, belly, thighs) gets its own BoneSpring component, cloned from the outfit's chest
 component, so each zone has its own settings. "physics" in mod.json (format 3) holds one
 settings block per group: "chest" (the game's own component, which also moves the ears)
 and one per zone. Format 2 mods have a single block: the zones are then added to the
@@ -69,7 +69,7 @@ SPRING_FIELDS = {
         (0.0, 20.0),
     ),
 }
-PHYSICS_GROUPS = ("chest", "butt", "belly", "thighs")
+PHYSICS_GROUPS = ("chest", "bust", "butt", "belly", "thighs")
 REMOVABLE = ("skirt", "tail")  # mod.json remove_skirt / remove_tail
 CAMERA_PREFAB_ROOT = "Assets/ResourcesAssets/Program/Camera"
 CAMERA_FADE_FIELDS = frozenset(

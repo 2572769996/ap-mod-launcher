@@ -18,4 +18,3 @@ compatibility problems reported by players.
 
 All body-rig, animation, skirt-length, translation packaging, and update-preservation fixes
 from 0.9.10 through 0.9.12 remain included.
-

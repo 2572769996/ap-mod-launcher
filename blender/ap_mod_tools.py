@@ -5,18 +5,33 @@ Install: Edit > Preferences > Add-ons > (v) > Install from Disk... > pick this f
 Use: in the 3D view press N, open the "AP Mod" tab, click "Start shaping".
 
 Shaping model
-- Chest: the surface inflates along its own (seam-averaged) normals inside the region the
-  game's skin weights mark as breast, plus a soft margin. Upward-facing surface grows less,
-  the lower half fills, and the outer part droops with size (Lift fights that).
-- Butt: a balloon pushed out from inside the pelvis, so a skirt over it moves with it. The
-  region stops at the gluteal fold, so the back of the thigh is not stretched.
-- Belly: a broad smooth forward bump (height, width and sag adjustable) with very little
-  droop; an optional fat fold adds a soft crease with a small roll above it.
+- Chest (the 0.9.12 growth): above the game's size the surface inflates inside the region
+  the game's skin weights mark as breast (plus a soft margin), every layer at a spot by one
+  shared amount (trims and frames also in one shared direction). Upward-facing surface
+  grows less, the lower half fills, and the outer part droops with size: Softness sets how
+  heavily, Lift fights it. Depth projects the breast, Roundness spreads the growth from the
+  tip over the whole breast, Fullness moves volume between the upper and lower part,
+  Spread turns the breast about its base. Size goes to 2.2 (the 0.9.12 range); with
+  Larger sizes on, beyond that the 2.2 shape grows as a whole. The breasts rest on the ribs
+  and hang slightly apart, and the strip between them follows. Below the game's size the
+  breast shrinks.
+- Butt: a balloon pushed out from inside the pelvis, so a skirt over it moves with it; the
+  back of the upper thigh fills out with it. Upper moves volume up or down at any size.
+  The Thighs slider leaves the buttock to the butt.
+- Belly: growing, the front of the abdomen takes a side profile between the hip-line fold
+  and the underbust with its mass low: the upper belly runs back to the underbust along
+  the body, the flap below hangs over the fold (Softness, Sag, Apron) and meets the body
+  at an angle (Crease). More skin grows below the navel than above (Navel slides the skin
+  round the navel along the surface); it rests on the hips and thighs. An optional roll
+  adds a crease with a small roll above it.
+- Accessories below the chest (belts, ropes, bags, bows) ride on the surface they lie on,
+  so the grown body never swallows them.
 - Skirt length: skirt vertices follow their skirt bones as each skirt chain is scaled from
   its first bone; the mod builder scales the game's skirt bones the same way.
 - Thighs/waist change girth around the bone axis; hips widen sideways.
-- The final displacement is smoothed over the mesh (seam-aware) and may not cross the
-  body's centre line, which keeps the cleavage clean.
+- The displacement is smoothed over the mesh (seam-aware); skin, clothes and accessories
+  lying on each other then move as one, and nothing may cross the body's centre line,
+  which keeps the cleavage clean.
 Results live in the shape key "AP_regions" (applied before the skeleton, like the game).
 
 Jiggle model (the game's own chest physics, MagicaCloth2 BoneSpring). Flesh is anchored:
@@ -34,13 +49,15 @@ Per game physics step (90 per second) the point keeps its speed minus "Damping",
 "Firmness" and stays within "Max travel" of rest; "Limit" restricts one direction
 (up/down, front/back or side to side). The game then shows "Strength" of the simulated
 offset: the game's own physics use 20%. The preview computes exactly these steps.
-Chest settings are the game's chest component, which also moves the ears.
+Chest settings are the game's chest component, which also moves the ears. The Bust zone
+adds a jiggle of its own on top of it (jiggle bones under the breast bones, or the spine
+where the body has none), with its own settings and Impact reach.
 """
 
 bl_info = {
     "name": "AP Mod Tools",
     "author": "AP-Modding",
-    "version": (0, 9, 12),
+    "version": (0, 9, 17),
     "blender": (4, 2, 0),
     "location": "3D View > Sidebar (N) > AP Mod",
     "description": "Body sliders, jiggle zones, motion preview and mod export for Azur Promilia",
@@ -66,9 +83,26 @@ UP = np.array([0.0, 0.0, 1.0])
 C = np.array([[-1.0, 0, 0, 0], [0, 0, -1.0, 0], [0, 1.0, 0, 0], [0, 0, 0, 1.0]])
 C_INV = C.T
 
-# property -> (label, default, min, max, group, description)
+# property -> (label, default, min, max, group, description). min..max is the slider's drag
+# range; LIMITS lets typed values go further.
 SLIDERS = {
-    "chest_size": ("Size", 1.0, 0.6, 2.2, "Chest", "Breast volume"),
+    "chest_size": (
+        "Size",
+        1.0,
+        0.6,
+        2.2,
+        "Chest",
+        "Breast volume. 1: the game's size. For more than 2.2 turn on Larger",
+    ),
+    "chest_soft": (
+        "Softness",
+        0.5,
+        0.0,
+        1.0,
+        "Chest",
+        "How heavily the breasts hang. Firm: high and round. Soft: they droop lower and the "
+        "lower part gets fuller. Strongest above the game's size",
+    ),
     "chest_lift": (
         "Lift",
         0.0,
@@ -77,7 +111,38 @@ SLIDERS = {
         "Chest",
         "Negative: heavier, hangs lower. Positive: perkier",
     ),
-    "chest_shape": ("Shape", 1.0, 0.0, 2.0, "Chest", "Low: round and wide. High: projected"),
+    "chest_shape": (
+        "Depth",
+        1.0,
+        0.0,
+        2.0,
+        "Chest",
+        "How far the breasts project. Low: shallow and wide. High: deep",
+    ),
+    "chest_round": (
+        "Roundness",
+        0.0,
+        -1.0,
+        1.0,
+        "Chest",
+        "Negative: conical. Positive: full and round, also at the sides",
+    ),
+    "chest_fullness": (
+        "Fullness",
+        0.0,
+        -1.0,
+        1.0,
+        "Chest",
+        "Negative: teardrop, fuller below. Positive: round, fuller above",
+    ),
+    "chest_spread": (
+        "Spread",
+        0.0,
+        -1.0,
+        1.0,
+        "Chest",
+        "Negative: the tips point towards each other. Positive: they point outward",
+    ),
     "chest_spacing": (
         "Spacing",
         0.0,
@@ -87,7 +152,16 @@ SLIDERS = {
         "Negative: closer together. Positive: apart",
     ),
     "chest_height": ("Height", 0.0, -1.0, 1.0, "Chest", "Move both breasts up or down"),
-    "butt_size": ("Size", 1.0, 0.6, 2.0, "Butt", "Buttock volume"),
+    "butt_size": ("Size", 1.0, 0.6, 3.0, "Butt", "Buttock volume"),
+    "butt_upper": (
+        "Upper",
+        0.0,
+        -1.0,
+        1.0,
+        "Butt",
+        "Where the volume sits, at any size. Negative: low and heavy. Positive: full up top, "
+        "a high shelf",
+    ),
     "butt_lift": (
         "Lift",
         0.0,
@@ -96,22 +170,79 @@ SLIDERS = {
         "Butt",
         "Negative: heavier. Positive: rounder and higher",
     ),
-    "hips": ("Hip width", 1.0, 0.7, 1.6, "Body", "Pelvis width"),
-    "thighs": ("Thighs", 1.0, 0.7, 1.6, "Body", "Thigh girth"),
-    "waist": ("Waist", 1.0, 0.7, 1.4, "Body", "Waist girth"),
-    "belly": ("Size", 1.0, 0.7, 2.0, "Belly", "Belly roundness"),
-    "belly_height": ("Height", 0.0, -1.0, 1.0, "Belly", "Move the belly up or down"),
-    "belly_width": ("Width", 1.0, 0.6, 1.6, "Belly", "Narrow or wide belly"),
+    "hips": ("Hip width", 1.0, 0.7, 2.0, "Body", "Pelvis width"),
+    "thighs": ("Thighs", 1.0, 0.7, 2.0, "Body", "Thigh girth"),
+    "waist": ("Waist", 1.0, 0.6, 1.6, "Body", "Waist girth"),
+    "belly": ("Size", 1.0, 0.7, 4.0, "Belly", "Belly volume. Type a value for more than 4"),
+    "belly_soft": (
+        "Softness",
+        0.4,
+        0.0,
+        1.0,
+        "Belly",
+        "How much the weight settles, at the same volume. Firm: high and round. Soft: sits "
+        "lower and hangs further over the fold",
+    ),
+    "belly_apron": (
+        "Apron",
+        0.3,
+        0.0,
+        1.0,
+        "Belly",
+        "A flap of fat below the navel that hangs over the fold. 0: none. 1: a long apron",
+    ),
+    "belly_crease": (
+        "Crease",
+        0.5,
+        0.0,
+        1.0,
+        "Belly",
+        "How sharply the apron folds against the body. Low: open and rounded. High: a "
+        "tight fold, the apron lies flat on the body below it",
+    ),
+    "belly_navel": (
+        "Navel",
+        0.0,
+        -1.0,
+        1.0,
+        "Belly",
+        "Moves the navel down towards the apron or up; the belly keeps its shape. Shows on a "
+        "grown belly",
+    ),
     "belly_sag": (
         "Sag",
         0.0,
         -1.0,
         1.0,
         "Belly",
-        "Negative: high and round. Positive: heavier, sits lower",
+        "Negative: fullest high up, round. Positive: fullest low down, heavy",
     ),
-    "belly_fold": ("Fat fold", 0.0, 0.0, 1.0, "Belly", "A soft crease with a small roll above"),
-    "belly_fold_height": ("Fold height", 0.0, -1.0, 1.0, "Belly", "Where the fold sits"),
+    "belly_width": ("Width", 1.0, 0.6, 2.0, "Belly", "Narrow or wide belly"),
+    "belly_height": (
+        "Height",
+        0.0,
+        -1.0,
+        1.0,
+        "Belly",
+        "Where the belly is fullest: lower or higher",
+    ),
+    "belly_hipline": (
+        "Fold height",
+        0.0,
+        -1.0,
+        1.0,
+        "Belly",
+        "Where the apron fold sits: the line the belly hangs over",
+    ),
+    "belly_fold": (
+        "Roll",
+        0.0,
+        0.0,
+        1.0,
+        "Belly",
+        "A soft crease across the belly with a small roll above it",
+    ),
+    "belly_fold_height": ("Roll height", 0.0, -1.0, 1.0, "Belly", "Where the roll sits"),
     "skirt_length": (
         "Skirt length",
         1.0,
@@ -121,10 +252,22 @@ SLIDERS = {
         "Shorter or longer skirt. In the game the skirt's physics bones change with it",
     ),
 }
+LIMITS = {  # how far typed values may go, where that is beyond the slider's range
+    "chest_size": (0.6, 6.0),  # beyond 2.2 only with Larger sizes on
+    "chest_shape": (0.0, 3.0),
+    "butt_size": (0.3, 4.0),
+    "hips": (0.5, 2.5),
+    "thighs": (0.5, 2.5),
+    "waist": (0.5, 2.0),
+    "belly": (0.5, 6.0),
+    "belly_width": (0.5, 2.5),
+}
+RENAMED = {"chest_tight": "chest_soft", "belly_tight": "belly_soft"}  # old key: 1 - value
 GROUPS = ("Chest", "Butt", "Belly", "Body", "Clothes")
 
 # zone -> (label, sides, parent bone pattern)
 ZONES = {
+    "bust": ("Bust", ("L", "R"), "Spine1"),  # extra chest jiggle on top of the game's own
     "butt": ("Butt", ("L", "R"), "Hips"),
     "belly": ("Belly", ("C",), "LowerBack"),
     "thighs": ("Thighs", ("L", "R"), "{side}UpLeg"),
@@ -195,7 +338,7 @@ PHYSICS = {
         "0 = only front/back and sideways",
     ),
 }
-PHYSICS_PARTS = ("chest", "butt", "belly", "thighs")
+PHYSICS_PARTS = ("chest", "bust", "butt", "belly", "thighs")
 CHEST_KEYS = tuple(k for k in PHYSICS if k not in ("limit", "reach", "bounce"))  # game's own bones
 # limited direction -> (Blender direction, label, description)
 LIMIT_AXES = {
@@ -203,7 +346,13 @@ LIMIT_AXES = {
     "FRONTBACK": ((0.0, 1.0, 0.0), "Front/back", "Limit movement in and out of the body"),
     "SIDE": ((1.0, 0.0, 0.0), "Side to side", "Limit sideways movement"),
 }
-PART_AXIS = {"chest": "UPDOWN", "butt": "FRONTBACK", "belly": "UPDOWN", "thighs": "UPDOWN"}
+PART_AXIS = {
+    "chest": "UPDOWN",
+    "bust": "UPDOWN",
+    "butt": "FRONTBACK",
+    "belly": "UPDOWN",
+    "thighs": "UPDOWN",
+}
 GAME_CHEST = {
     "spring": 0.04,
     "damping": 0.3,
@@ -217,6 +366,18 @@ GAME_CHEST = {
 }
 PART_DEFAULTS = {
     "chest": GAME_CHEST,
+    # on top of the game's chest physics: a short bounce when a foot lands or the body stops
+    "bust": {
+        "spring": 0.2,
+        "damping": 0.15,
+        "travel": 0.04,
+        "sway": 0.6,
+        "strength": 0.8,
+        "limit": 1.0,
+        "gravity": 0.0,
+        "reach": 3.0,
+        "bounce": 0.0,
+    },
     # firm muscle: short strong shake on impacts, no swaying (front/back limited)
     "butt": {
         "spring": 0.3,
@@ -483,10 +644,12 @@ def body_frames():
         frames[f"chest_{side}"] = breast_mound(side, k, lm)
         sx = 1.0 if side == "L" else -1.0
         hips, upleg = lm["hips"], lm["upleg"]
-        base = np.array([sx * abs(upleg[0]) * 0.85, hips[1] + 0.01 * k, hips[2] - 0.09 * k])
-        normal = np.array([sx * 0.25, 1.0, -0.15])  # backward, a bit outward and down
+        # the middle of the buttock (not its lower part): growth and the jiggle zone cover the
+        # whole cheek and stop at the gluteal fold
+        base = np.array([sx * abs(upleg[0]) * 0.85, hips[1] + 0.01 * k, hips[2] - 0.05 * k])
+        normal = np.array([sx * 0.25, 1.0, -0.1])  # backward, a bit outward and down
         frames[f"butt_{side}"] = Mound(
-            base, normal, [sx, 0, 0], 0.11 * k, 0.13 * k, 0.12 * k, b_down=0.075 * k
+            base, normal, [sx, 0, 0], 0.11 * k, 0.12 * k, 0.12 * k, b_down=0.095 * k
         )
     belly_base = np.array([0, lm["lowback"][1], (lm["hips"][2] + lm["lowback"][2]) / 2 + 0.02 * k])
     frames["belly"] = Mound(belly_base, [0, -1, 0], [1, 0, 0], 0.11 * k, 0.10 * k, 0.10 * k)
@@ -529,26 +692,71 @@ def footprint(P, m, scale=1.0):
     return np.clip(1 - s2, 0, 1) ** 2
 
 
-def grow_mound(P, nrm, m, mask, size, lift, shape=1.0):
-    """Chest growth: inflate along normals with gravity weighting and droop."""
-    h, _, y = m.coords(P)
-    mask = mask * smoothstep(-0.012, 0.012, h)
-    if not mask.any() or abs(size - 1) < 1e-6 and abs(lift) < 1e-6:
-        return np.zeros_like(P)
+CHEST_MAX = 2.2  # chest Size's normal range (the 0.9.12 growth's); Larger sizes goes beyond
+
+
+def _grow_0912(P, nrm, m, size, lift, depth, roundness, hs, soft, tip_h, h, y):
+    """The 0.9.12 chest growth (unmasked) at one size."""
     grow = size - 1.0
-    h_rel = np.clip(np.maximum(h, 0) / m.hmax, 0, 1.3)
+    h_rel = np.clip(np.maximum(hs, 0) / max(tip_h or m.hmax, m.hmax), 0, 1.3)
     n_up, n_out, n_side = nrm @ m.U, nrm @ m.N, np.abs(nrm @ m.L)
-    gain = 0.45 + 0.55 * h_rel
-    gain *= 1 - 0.8 * np.maximum(n_up, 0) + 0.3 * np.maximum(-n_up, 0)
-    gain *= 1 + 0.6 * (shape - 1) * np.maximum(n_out, 0) - 0.4 * (shape - 1) * n_side
+    r = float(np.clip(roundness, -1.0, 1.0))
+    base = 0.45 + 0.3 * r  # growth at the base against the tip's
+    gain = base + (1 - base) * h_rel ** (2.0**-r)
+    gain *= 1 - 0.8 * np.maximum(n_up, 0) + (0.3 + 0.4 * (soft - 0.5)) * np.maximum(-n_up, 0)
+    gain *= 1 + 0.6 * (depth - 1) * np.maximum(n_out, 0) - 0.4 * (depth - 1) * n_side
+    gain *= 1 + 0.25 * r * n_side  # round: full at the sides too
     amount = grow * m.hmax * 0.85 * gain
     d = amount[:, None] * nrm
     d += (grow * 0.25 * np.minimum(y, 0))[:, None] * m.U
-    h_new = np.maximum(h, 0) + amount * np.maximum(n_out, 0)
-    droop = max(0.0, 0.36 * grow) - 0.28 * lift
+    h_new = np.maximum(hs, 0) + amount * np.maximum(n_out, 0)
+    droop = max(0.0, 0.36 * grow) + (soft - 0.5) * (0.4 * max(grow, 0.0) + 0.12) - 0.28 * lift
     tip = np.clip(h_new / (m.hmax * max(size, 0.5)), 0, 1.4)
     d -= (droop * h_new * tip)[:, None] * m.U
-    return d * mask[:, None]
+    return d
+
+
+def grow_mound(
+    P, nrm, m, mask, size, lift, depth=1.0, roundness=0.0, h_spot=None, soft=0.5, tip_h=None
+):
+    """Chest growth: the 0.9.12 growth up to its largest size (2.2): the breast inflates
+    along its surface, the tip most and upward-facing surface least, the lower part fills
+    and the outer part droops with size, so it hangs from the chest. Softness sets how
+    heavily it droops and how full the lower part gets, Lift fights it. Depth projects it
+    (or keeps it round and wide), Roundness goes from conical (growth at the tip) to full
+    and round (growth over the whole breast). Beyond 2.2 (Larger sizes) the 2.2 shape grows
+    as a whole (scaled about the base), so a very large breast keeps that round, hanging
+    shape instead of stretching into a long, flat-fronted one. Below 1 it shrinks. `nrm`,
+    `h_spot`: the direction and height shared by every layer at a spot, so the skin and the
+    clothes on it grow alike; `tip_h`: that surface's tip height."""
+    h, _, y = m.coords(P)
+    mask = mask * smoothstep(-0.012, 0.012, h)
+    soft = float(np.clip(soft, 0.0, 1.0))
+    if not mask.any() or abs(size - 1) < 1e-6 and abs(lift) < 1e-6 and abs(soft - 0.5) < 1e-6:
+        return np.zeros_like(P)
+    hs = h if h_spot is None else h_spot
+    core = min(size, CHEST_MAX)
+    d = _grow_0912(P, nrm, m, core, lift, depth, roundness, hs, soft, tip_h, h, y) * mask[:, None]
+    if size > CHEST_MAX:
+        scale = ((size - 1.0) / (CHEST_MAX - 1.0)) ** 0.45
+        d += (scale - 1.0) * (P + d - m.B[None, :]) * mask[:, None]
+    return d
+
+
+def shape_mound(P, nrm, m, mask, s):
+    """Fullness (upper against lower part, at about the same volume) and Spread (the
+    breast turns about its base, so the tip points in or out)."""
+    full, spread = s.get("chest_fullness", 0.0), s.get("chest_spread", 0.0)
+    if abs(full) < 1e-6 and abs(spread) < 1e-6:
+        return np.zeros_like(P)
+    h, x, y = m.coords(P)
+    scale = math.sqrt(max(s["chest_size"], 0.0))
+    yy = y / np.where(y >= 0, m.b, m.b_down)
+    mound = mask * smoothstep(0.0, 0.5 * m.hmax, h)
+    upper, lower = smoothstep(-0.3, 0.7, yy), smoothstep(0.3, -0.7, yy)
+    d = (full * 0.35 * m.hmax * scale * mound * (upper - lower))[:, None] * nrm
+    d += (spread * 0.3 * scale * np.maximum(h, 0.0) * mask)[:, None] * m.L[None, :]
+    return d
 
 
 def move_mound(P, m, mask, spacing, height):
@@ -559,22 +767,54 @@ def move_mound(P, m, mask, spacing, height):
     return mask[:, None] * shift[None, :]
 
 
-def grow_balloon(P, m, center, mask, size, lift):
-    """Push everything in the mask outward from an interior center (skirts follow)."""
-    h, _, _ = m.coords(P)
+def grow_balloon(P, m, center, mask, size, lift, upper=0.0):
+    """Push everything in the mask outward from an interior center (skirts follow). The
+    whole buttock fills. Upper (at any size) moves volume up into a full, high shelf with a
+    flatter lower part, or down into a heavy, low butt; with size it also steers the
+    growth."""
+    h, _, y = m.coords(P)
     mask = mask * smoothstep(-0.01, 0.02, h)
-    if not mask.any() or abs(size - 1) < 1e-6 and abs(lift) < 1e-6:
+    if not mask.any() or abs(size - 1) < 1e-6 and abs(lift) < 1e-6 and abs(upper) < 1e-6:
         return np.zeros_like(P)
     grow = size - 1.0
     r = P - center
     dist = np.linalg.norm(r, axis=1, keepdims=True) + 1e-9
     up = (r / dist) @ m.U
-    gain = 1 - 0.55 * np.maximum(up, 0) + 0.25 * np.maximum(-up, 0)
-    d = r * (grow * 0.9 * gain)[:, None]
-    droop = max(0.0, 0.2 * grow) - 0.2 * lift
+    above, below = np.maximum(up, 0), np.maximum(-up, 0)
+    gain = 1 + 0.9 * upper * above - (0.2 + 0.5 * upper) * below
+    d = r * (grow * 0.9 * np.maximum(gain, 0.2))[:, None]
     reach = np.clip(np.maximum(h, 0) / m.hmax, 0, 1.5)
+    if abs(upper) > 1e-6:
+        yy = y / np.where(y >= 0, m.b, m.b_down)
+        shelf = smoothstep(-0.3, 0.5, yy) - 0.7 * smoothstep(0.1, -0.7, yy)
+        amount = (
+            upper * 0.32 * m.hmax * math.sqrt(max(size, 0.3)) * shelf * smoothstep(0.0, 0.4, reach)
+        )
+        d += (
+            amount[:, None] * (r / dist)
+            + (upper * 0.1 * m.hmax * smoothstep(0.0, 0.6, reach))[:, None] * m.U
+        )
+    droop = max(0.0, 0.1 * grow) - 0.2 * lift
     d -= (droop * m.hmax * reach * reach)[:, None] * m.U
     return d * mask[:, None]
+
+
+def grow_thigh_back(P, nrm, m, size, k):
+    """Under a grown butt the back of the upper thigh fills out with it (about a third of
+    the butt's growth just below the buttock, fading out 12 cm lower), so the butt blends
+    into the thigh instead of ending in a step."""
+    grow = size - 1.0
+    if abs(grow) < 1e-6:
+        return np.zeros_like(P)
+    h, x, y = m.coords(P)
+    edge = -m.b_down  # the buttock's lower edge
+    below = smoothstep(edge + 0.04 * k, edge - 0.01 * k, y) * (
+        1 - smoothstep(edge - 0.04 * k, edge - 0.14 * k, y)
+    )
+    across = np.clip(1 - (x / (1.15 * m.a)) ** 2, 0, 1)
+    back = smoothstep(0.0, 0.4, nrm @ m.N) * smoothstep(-0.04, 0.0, h)
+    amount = grow * 0.3 * m.hmax * below * across * back
+    return amount[:, None] * nrm
 
 
 def belly_params(s, k):
@@ -598,20 +838,190 @@ def belly_mask(P, m, k, bp=None):
     return bump * smoothstep(-0.05, 0.03, h)
 
 
+def fold_line(m, s, k):
+    """Height of the hip-line fold: the belly mass sits above it and hangs over it (Fold
+    height moves it)."""
+    return m.B[2] - 0.055 * k + 0.04 * k * s.get("belly_hipline", 0.0)
+
+
+def belly_top(m, s, k):
+    """Height where the belly meets the underbust (Height moves it only a little: it moves
+    the belly's fullest part, not the fat up under the breasts)."""
+    return m.B[2] + 0.11 * k + 0.015 * k * s.get("belly_height", 0.0)
+
+
+def belly_lateral(P, m, s, k):
+    """Across the belly: Gaussian, front layer only; a bigger belly is also wider."""
+    bp = belly_params(s, k)
+    h, x, _ = m.coords(P)
+    sigma = 1.3 * bp["wx"] * (1 + 0.12 * max(s.get("belly", 1.0) - 1.0, 0.0))
+    return np.exp(-0.5 * (x / sigma) ** 2) * smoothstep(-0.05, 0.03, h)
+
+
+def belly_fold_z(P, m, s, k):
+    """Height of the belly's lower edge per vertex: the hip-line fold, rising towards the
+    hips (a U, as the groin lines run up to the hip bones)."""
+    bp = belly_params(s, k)
+    _, x, _ = m.coords(P)
+    return fold_line(m, s, k) + 0.035 * k * np.minimum((x / (1.45 * bp["wx"])) ** 4, 2.0)
+
+
+def belly_region(P, m, s, k):
+    """Where the belly mass is, 0..1: between the hip-line fold and the underbust."""
+    z0, top = belly_fold_z(P, m, s, k), belly_top(m, s, k)
+    v = P[:, 2] - z0
+    inside = smoothstep(-0.004 * k, 0.02 * k, v) * (
+        1 - smoothstep(top - z0 - 0.04 * k, top - z0, v)
+    )
+    return belly_lateral(P, m, s, k) * inside
+
+
+def _bezier(P0, P1, P2, P3, n):
+    t = np.linspace(0.0, 1.0, n)[:, None]
+    return (1 - t) ** 3 * P0 + 3 * (1 - t) ** 2 * t * P1 + 3 * (1 - t) * t**2 * P2 + t**3 * P3
+
+
+def belly_profile(p, H, vtip, hang, crease=0.5, top=0.0, n=48):
+    """Side profile of a grown belly, from the hip-line fold (0, 0) to the underbust (0, H),
+    as (forward, up) points evenly spaced along it, and the fraction of the length where the
+    front-most point (p, vtip) is. The apron's underside leaves the fold in a straight line
+    at an angle to the body (Crease: high, it runs down almost flat against the body, a
+    tight V; low, it opens wide), then rounds under the bottom, `hang` below the fold, and
+    comes up to the front-most point. Above it the upper belly runs back to the underbust
+    almost along the body (`top` > 0 fills it out), so the mass sits low, not under the
+    breasts. With p = 0 it is the straight original line, so small sizes change little."""
+    theta = math.radians(68.0 - 60.0 * float(np.clip(crease, 0.0, 1.0)))  # from straight down
+    A, F, T = np.zeros(2), np.array([p, vtip]), np.array([0.0, H])
+    t0 = np.array([math.sin(theta), -math.cos(theta)])
+    # the straight underside reaches about 60% of the hang (never past half the reach)
+    ell = min(0.6 * hang / max(math.cos(theta), 1e-3), 0.5 * p / max(math.sin(theta), 1e-3))
+    S = A + t0 * ell
+    line = A + np.linspace(0.0, 1.0, n // 3)[:, None] * (S - A)
+    # round bottom: from the straight part down to the lowest point (level there), then up
+    # to the front-most point; two round arcs, so a long apron stays round, not pointed
+    L = np.array([S[0] + 0.4 * max(p - S[0], 0.0), -hang])
+    a = 0.55 * float(np.linalg.norm(L - S))
+    low = _bezier(S, S + t0 * a, L - np.array([a, 0.0]), L, n // 2)[1:]
+    ax, ay = 0.55 * (p - L[0]), 0.55 * (vtip + hang)
+    rise = _bezier(L, L + np.array([ax, 0.0]), F - np.array([0.0, ay]), F, n // 2)[1:]
+    bottom = np.concatenate([low, rise])
+    span = H - vtip
+    # a belly reaching far forward against its height keeps a round front, not a wedge
+    full = 0.32 * float(smoothstep(0.6, 1.5, p / max(span, 1e-6)))
+    C1 = F + np.array([0.0, (0.42 + full + 0.15 * top) * span])
+    C2 = T + np.array([(0.12 + 0.2 * max(top, 0.0)) * p, -0.45 * span])
+    upper = _bezier(F, C1, C2, T, n)[1:]
+    pts = np.concatenate([line, bottom, upper])
+    t = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))])
+    t /= max(t[-1], 1e-9)
+    return t, pts, float(t[len(line) + len(bottom) - 1])
+
+
+def _profile_area(pts):
+    """Side area between a profile and the original line (its volume per width)."""
+    f, v = pts[:, 0], pts[:, 1]
+    return 0.5 * abs(float(np.sum(f[:-1] * v[1:] - f[1:] * v[:-1])))
+
+
+def belly_shape(s, k, H):
+    """Front-most reach, its height and the apron's hang below the fold of a grown belly.
+    Apron adds a flap of fat low down: it hangs further over the fold, the fullest point
+    drops and the bottom reaches further forward (more volume), while the upper belly stays.
+    Gravity at constant volume: Softness or Sag let the mass sit lower and hang further, and
+    the reach adjusts so the side area (volume) stays that of the firm belly with the same
+    apron."""
+    grow = max(s["belly"] - 1.0, 0.0)
+    sag = s.get("belly_sag", 0.0)
+    soft = s.get("belly_soft", 0.4)
+    apron = s.get("belly_apron", 0.3)
+    crease = s.get("belly_crease", 0.5)
+    p0 = 0.058 * k * grow * (1.0 + 0.45 * (apron - 0.3))
+    if p0 <= 0:
+        return 0.0, 0.4 * H, 0.0
+
+    def hang(p, soft, sag):  # a very large belly also hangs lower (it can't go up)
+        big = 1.0 + 0.7 * float(smoothstep(0.4, 1.2, p / H))
+        base = (0.15 + 0.9 * apron) * (0.7 + 0.6 * soft) + 0.1 * sag
+        return p * float(np.clip(base * big, 0.05, 1.8))
+
+    lift = 0.035 * k * s.get("belly_height", 0.0)  # Height moves the fullest part
+
+    def front(soft, sag):
+        return float(
+            np.clip(H * (0.38 - 0.1 * sag - 0.12 * soft - 0.12 * apron) + lift, 0.14 * H, 0.62 * H)
+        )
+
+    target = _profile_area(
+        belly_profile(p0, H, front(0.0, 0.0), hang(p0, 0.0, 0.0), crease, -sag)[1]
+    )
+    vtip = front(soft, sag)
+    p = p0
+    for _ in range(4):  # the reach that keeps the volume
+        area = _profile_area(belly_profile(p, H, vtip, hang(p, soft, sag), crease, -sag)[1])
+        p *= target / max(area, 1e-12)
+    return p, vtip, hang(p, soft, sag)
+
+
+def _belly_map(P, m, s, k):
+    """Where each vertex goes on a grown belly's side profile: forward and up offsets, the
+    profile's outward direction there (forward, up parts), the weight across, the reach."""
+    top = belly_top(m, s, k)
+    z0 = belly_fold_z(P, m, s, k)
+    H0 = top - fold_line(m, s, k)
+    p, vtip, hang = belly_shape(s, k, H0)
+    t, pts, t_front = belly_profile(
+        p, H0, vtip, hang, s.get("belly_crease", 0.5), -s.get("belly_sag", 0.0)
+    )
+    tan = np.gradient(pts, axis=0)
+    tan /= np.linalg.norm(tan, axis=1, keepdims=True) + 1e-12
+    H = np.maximum(top - z0, 0.03 * k)  # shorter towards the hips (the fold rises)
+    v = P[:, 2] - z0
+    s_v = np.clip(v / H, 0.0, 1.0)
+    # more skin grows below the navel than above it: the skin from the fold to the navel
+    # makes the whole underside and apron, so the navel sits at the front. None of this at
+    # small sizes, where nothing hangs.
+    s_n = np.clip((m.B[2] + NAVEL * k - z0) / H, 0.15, 0.85)
+    grown = min(p / (0.03 * k), 1.0)
+    a = np.clip(s_n + (t_front - s_n) * grown, 0.05, 0.95)
+    sv = np.where(s_v < s_n, s_v / s_n * a, a + (s_v - s_n) / (1 - s_n) * (1 - a))
+    navel = s.get("belly_navel", 0.0)
+    if navel and grown > 0:
+        # Navel slides the skin round the navel up or down along the surface; the skin
+        # further away stays where it was, so the belly keeps its shape
+        x = m.coords(P)[1]
+        local = np.exp(-0.5 * ((sv - a) / 0.18) ** 2) * np.exp(-0.5 * (x / (0.07 * k)) ** 2)
+        sv = np.clip(sv + 0.2 * navel * grown * local, 0.0, 1.0)  # (stays in order)
+    fwd = np.interp(sv, t, pts[:, 0])
+    up = (np.interp(sv, t, pts[:, 1]) / H0) * H - v
+    out_f, out_u = np.interp(sv, t, tan[:, 1]), -np.interp(sv, t, tan[:, 0])
+    w = belly_lateral(P, m, s, k) * (v > 0) * (v < H)
+    return fwd, up, out_f, out_u, w, p
+
+
 def grow_belly(P, m, s, k):
-    """A broad, smooth forward bump; height, width and sag from the belly sliders."""
+    """Belly size. Growing: the front of the abdomen between the hip-line fold and the
+    underbust takes a ball's side profile, round at the bottom and hanging over the fold
+    (more with Softness, Sag or Apron), fullest a little below the middle. Shrinking: a
+    flatter front."""
     grow = s["belly"] - 1.0
     if abs(grow) < 1e-6:
         return np.zeros_like(P)
     bp = belly_params(s, k)
     h, x, y = m.coords(P)
-    w = belly_mask(P, m, k, bp)
     sag = bp["sag"]
-    lower = np.clip(-(y - bp["yc"]) / (0.07 * k), -1.0, 1.0)  # +1 below the centre
-    d = (grow * 0.055 * k * w * (1 + 0.35 * sag * lower))[:, None] * m.N
-    d += (grow * 0.25 * s.get("belly_width", 1.0) * w * x)[:, None] * m.L
-    droop = 0.1 + 0.25 * max(sag, 0.0) - 0.15 * max(-sag, 0.0)
-    d -= (grow * droop * w * np.maximum(h, 0))[:, None] * m.U
+    if grow < 0:
+        w = belly_mask(P, m, k, bp)
+        lower = np.clip(-(y - bp["yc"]) / (0.07 * k), -1.0, 1.0)  # +1 below the centre
+        d = (grow * 0.055 * k * w * (1 + 0.35 * sag * lower))[:, None] * m.N
+        d += (grow * 0.25 * s.get("belly_width", 1.0) * w * x)[:, None] * m.L
+        droop = 0.1 + 0.25 * max(sag, 0.0) - 0.15 * max(-sag, 0.0)
+        d -= (grow * droop * w * np.maximum(h, 0))[:, None] * m.U
+        return d
+    fwd, up, _, _, w, p = _belly_map(P, m, s, k)
+    d = (w * fwd)[:, None] * m.N + (w * up)[:, None] * m.U
+    # the sides fill out where the front does (round outline from the front, not a box)
+    spread = grow * 0.25 * s.get("belly_width", 1.0) * w * fwd / max(p, 1e-9)
+    d += (spread * x)[:, None] * m.L
     return d
 
 
@@ -626,7 +1036,7 @@ def belly_fold(P, m, s, k):
     yf = bp["yc"] + (0.01 + 0.07 * s.get("belly_fold_height", 0.0)) * k  # 0 = navel
     lat = np.exp(-0.5 * (x / (0.11 * k * s.get("belly_width", 1.0))) ** 2)
     front = smoothstep(0.02 * k, 0.07 * k, h)
-    amount = fold * (1.0 + max(s["belly"] - 1.0, 0.0)) * lat * front
+    amount = fold * (1.0 + min(max(s["belly"] - 1.0, 0.0), 1.0)) * lat * front  # (0.9.16 range)
     crease = np.exp(-0.5 * ((y - yf) / (0.012 * k)) ** 2)
     roll = np.exp(-0.5 * ((y - yf - 0.03 * k) / (0.02 * k)) ** 2)
     d = (-0.02 * k * amount * crease)[:, None] * m.N
@@ -662,7 +1072,105 @@ def girth(P, a0, a1, factor, t_lo, t_hi, radius, side_sign=0.0):
     return r * (factor - 1) * w[:, None]
 
 
+def chest_shared(meshes, frames):
+    """Per breast, the growth mask shared by every layer at one spot (skin, bra cup, the
+    cup's trim), and for pieces at an angle to the spot's surface (trims, frames, edges)
+    also its growth direction and height. Each mesh has its own skin weights and normals,
+    so per-vertex values grow the cup, its trim and the skin under it by different amounts
+    in different directions: the trim cracks away from the cup, the skin pokes out between
+    the cups and jewellery on the breast breaks up. Surfaces lying along the spot's surface
+    keep their own direction (the breast keeps its round curvature), as do surfaces lying
+    more than about 2 cm deeper (the underside of a breast). The shared direction is the
+    outer surface's own (inner shells and the backs of trims face inward: averaged in, they
+    would flatten the growth into a tube)."""
+    key = tuple(o.name for o in meshes)
+    if _shared_cache.get("key") == key:
+        return _shared_cache["value"]
+    out = {o.name: {} for o in meshes}
+    for side in ("L", "R"):
+        m = frames.get(f"chest_{side}")
+        if m is None:
+            continue
+        f_mask, f_wide, f_nrm = _Field(m), _Field(m), _Field(m)
+        top = np.full((f_mask.n, f_mask.n), -np.inf)  # outermost surface per spot
+        own = {}
+        for obj in meshes:
+            data = mesh_data(obj)
+            if "_cloth_" not in data["part"]:
+                continue
+            P = data["base"]
+            front = m.coords(P)[0] > -0.012
+            mask = np.maximum(smoothstep(0.0, 0.5, data["w"][side]), 0.8 * footprint(P, m))
+            wide = np.maximum(smoothstep(0.0, 0.5, data["w"][side]), footprint(P, m, 1.6))
+            own[obj.name] = (mask, wide, front)
+            sel = front & (wide > 0.01)
+            if sel.any():
+                ones = np.ones(int(sel.sum()))
+                np.maximum.at(top, f_mask._cells(P[sel]), m.coords(P[sel])[0])
+                f_mask.add(P[sel], mask[sel], ones)
+                f_wide.add(P[sel], wide[sel], ones)
+        if f_mask.sum is None:
+            continue
+        f_mask.finish(1)
+        f_wide.finish(1)
+        pad = np.pad(top, 1, constant_values=-np.inf)
+        n_ = f_mask.n
+        top = np.max(
+            [pad[1 + a : 1 + a + n_, 1 + b : 1 + b + n_] for a in (-1, 0, 1) for b in (-1, 0, 1)],
+            axis=0,
+        )
+        inner = m.B - 0.5 * m.hmax * m.N  # inside the chest: outer surfaces face away from it
+        for obj in meshes:
+            if obj.name not in own:
+                continue
+            data = mesh_data(obj)
+            P, nv = data["base"], data["nrm"]
+            mask, wide, front = own[obj.name]
+            outer = top[f_mask._cells(P)] - m.coords(P)[0] < 0.012
+            facing = np.einsum("ij,ij->i", nv, P - inner) > 0
+            sel = front & (wide > 0.01) & outer & facing
+            if sel.any():
+                f_nrm.add(P[sel], nv[sel], np.maximum(mask[sel], 0.05))
+        if f_nrm.sum is None:
+            continue
+        f_nrm.finish(1)
+        # the outermost layer's own tip height: growth is graded by height up to it (graded by
+        # the skin's, a cup standing off the skin would grow evenly over its front: a tube)
+        inside = (f_mask.grid > 0.5) & np.isfinite(top)
+        tip = max(float(top[inside].max()) if inside.any() else m.hmax, m.hmax)
+        for obj in meshes:
+            if obj.name not in own:
+                continue
+            data = mesh_data(obj)
+            P, n_own = data["base"], data["nrm"]
+            mask, wide, front = own[obj.name]
+            use = front & (f_mask.covered(P) > 0)
+            n = f_nrm.at(P)
+            n = n / (np.linalg.norm(n, axis=1, keepdims=True) + 1e-12)
+            h_own = m.coords(P)[0]
+            h_top = top[f_mask._cells(P)]
+            deep = h_top - h_own  # how far below the outermost surface
+            alike = (1 - smoothstep(0.015, 0.03, deep)) * use
+            # a surface lying along the spot's surface keeps its own direction (the breast's
+            # own curvature keeps it round); trims, frames and edges at an angle to it take
+            # the shared one
+            alike *= 1 - smoothstep(0.55, 0.85, np.einsum("ij,ij->i", n, n_own))
+            n = n_own + alike[:, None] * (n - n_own)
+            n /= np.linalg.norm(n, axis=1, keepdims=True) + 1e-12
+            h_spot = np.where(np.isfinite(h_top), h_own + alike * (h_top - h_own), h_own)
+            out[obj.name][side] = (
+                np.where(use, f_mask.at(P), mask),
+                np.where(use, f_wide.at(P), wide),
+                n,
+                h_spot,
+                tip,
+            )
+    _shared_cache["key"], _shared_cache["value"] = key, out
+    return out
+
+
 def displacement(P, data, s, frames):
+    """Every shape slider's change except the belly's (recompute smooths that one less)."""
     lm, k = frames["lm"], frames["lm"]["k"]
     N = data["nrm"]
     d = np.zeros_like(P)
@@ -670,18 +1178,47 @@ def displacement(P, data, s, frames):
         chest = frames[f"chest_{side}"]
         if chest is not None and "_cloth_" in data["part"]:
             h = chest.coords(P)[0]
-            mask = np.maximum(smoothstep(0.0, 0.5, data["w"][side]), 0.8 * footprint(P, chest))
-            d += grow_mound(P, N, chest, mask, s["chest_size"], s["chest_lift"], s["chest_shape"])
-            wide = np.maximum(smoothstep(0.0, 0.5, data["w"][side]), footprint(P, chest, 1.6))
-            wide *= smoothstep(-0.03, 0.02, h)
+            shared = data.get("chest_shared", {}).get(side)
+            if shared is not None:  # shared by the layers at each spot (chest_shared)
+                mask, wide, nrm, h_spot, tip = shared
+            else:
+                mask = np.maximum(smoothstep(0.0, 0.5, data["w"][side]), 0.8 * footprint(P, chest))
+                wide = np.maximum(smoothstep(0.0, 0.5, data["w"][side]), footprint(P, chest, 1.6))
+                nrm, h_spot, tip = N, None, chest.hmax
+            d += grow_mound(
+                P,
+                nrm,
+                chest,
+                mask,
+                s["chest_size"],
+                s["chest_lift"],
+                s["chest_shape"],
+                s.get("chest_round", 0.0),
+                h_spot,
+                s.get("chest_soft", 0.5),
+                tip,
+            )
+            d += shape_mound(P, nrm, chest, mask, s)
+            wide = wide * smoothstep(-0.03, 0.02, h)
             d += move_mound(
                 P, chest, wide, s["chest_spacing"] * 0.025 * k, s["chest_height"] * 0.03 * k
             )
         butt = frames[f"butt_{side}"]
         center = butt.B + butt.N * 0.03 * k
-        d += grow_balloon(P, butt, center, footprint(P, butt), s["butt_size"], s["butt_lift"])
+        fp = footprint(P, butt)
+        d += grow_balloon(
+            P, butt, center, fp, s["butt_size"], s["butt_lift"], s.get("butt_upper", 0.0)
+        )
+        d += (
+            grow_thigh_back(P, N, butt, s["butt_size"], k)
+            * smoothstep(0.0, 0.02, sx * P[:, 0])[:, None]
+        )
         up, kn = lm["upleg"] * [sx, 1, 1], lm["knee"] * [sx, 1, 1]
-        d += girth(P, up, kn, s["thighs"], (-0.05, 0.12), (0.75, 1.0), 0.16 * k, sx)
+        # the thigh's girth, not the buttock over it (that is the butt's)
+        d += (
+            girth(P, up, kn, s["thighs"], (-0.05, 0.12), (0.75, 1.0), 0.16 * k, sx)
+            * (1 - 0.85 * fp)[:, None]
+        )
     hips = lm["hips"]
     if abs(s["hips"] - 1) > 1e-6:
         band = smoothstep(hips[2] - 0.2 * k, hips[2] - 0.1 * k, P[:, 2]) * (
@@ -692,7 +1229,6 @@ def displacement(P, data, s, frames):
     waist_c = (lm["lowback"] + lm["spine"]) / 2
     top, bottom = waist_c + [0, 0, 0.12 * k], waist_c - [0, 0, 0.1 * k]
     d += girth(P, bottom, top, s["waist"], (0.0, 0.35), (0.65, 1.0), 0.22 * k)
-    d += grow_belly(P, frames["belly"], s, k)
     return d
 
 
@@ -720,12 +1256,24 @@ def smooth_field(disp, data, iterations=6, lam=0.5):
     return g[group]
 
 
-def keep_midline(P, d):
-    """Nothing may cross the body's centre plane (keeps the cleavage from folding)."""
+def keep_midline(P, d, squeeze=True):
+    """Nothing may cross the body's centre plane (keeps the cleavage from folding). Flesh
+    pressed towards it is squeezed into a thin layer that rounds into the cleavage, not a
+    flat wall. squeeze=False only stops actual crossing (after the layers were evened out,
+    so they aren't squeezed differently)."""
     x0 = P[:, 0]
-    x1 = x0 + d[:, 0]
-    crossing = (np.abs(x0) > 0.002) & ((x1 * x0 < 0) | (np.abs(x1) < 0.2 * np.abs(x0)))
-    d[crossing, 0] = 0.2 * x0[crossing] - x0[crossing]
+    ax0 = np.abs(x0)
+    side = np.sign(x0)
+    t = np.where(ax0 > 0.002, (x0 + d[:, 0]) * side, np.inf)  # distance on its own side
+    if not squeeze:
+        cross = t < 0.1 * ax0
+        d[cross, 0] = (side * 0.1 * ax0 - x0)[cross]
+        return d
+    xc = np.minimum(ax0, 0.01)
+    squeeze = t < xc
+    if squeeze.any():
+        new = xc[squeeze] * np.exp(np.minimum(t[squeeze] / np.maximum(xc[squeeze], 1e-9) - 1, 0))
+        d[squeeze, 0] = side[squeeze] * new - x0[squeeze]
     return d
 
 
@@ -759,6 +1307,599 @@ def skirt_displacement(obj, deltas):
     return np.einsum("nk,nkc->nc", wts, table[idx])
 
 
+# =========================================================================== soft tissue
+# After the shape sliders:
+# - heavy breasts hang slightly apart; the strip between them follows them
+# - resting: flesh that sinks into the ribs (breasts) or the hips and thighs (belly) rests
+#   on them instead; only new contact counts, so the original shape is kept exactly
+# - layers: skin, clothes and accessories lying on each other move as one
+# - accessories (belts, ropes, bags) ride on the surface they lie on
+NAVEL = 0.03  # navel height above the belly frame's base, times the body scale
+LAYER_RADIUS = 0.012  # m: surfaces this close in the original pose move as one
+_phys: dict = {}
+_shared_cache: dict = {}
+_grid_cache: dict = {}
+
+
+def _mesh_triangles(obj):
+    me = obj.data
+    me.calc_loop_triangles()
+    t = np.empty(len(me.loop_triangles) * 3, dtype=np.int64)
+    me.loop_triangles.foreach_get("vertices", t)
+    return t.reshape(-1, 3)
+
+
+class _HeightMap:
+    """The outermost surface of some points along a frame's normal: what flesh rests on."""
+
+    def __init__(self, m, pts, cell=0.006, span=(-0.4, 0.4, -0.7, 0.4)):
+        self.m, self.cell = m, cell
+        self.x0, x1, self.y0, y1 = span
+        self.nx, self.ny = int((x1 - self.x0) / cell), int((y1 - self.y0) / cell)
+        grid = np.full((self.nx, self.ny), -np.inf)
+        h, x, y = m.coords(pts)
+        ix, iy = ((x - self.x0) / cell).astype(int), ((y - self.y0) / cell).astype(int)
+        ok = (ix >= 0) & (ix < self.nx) & (iy >= 0) & (iy < self.ny)
+        np.maximum.at(grid, (ix[ok], iy[ok]), h[ok])
+        for _ in range(2):  # vertices are 1-2 cm apart: the front-most within ~1.2 cm
+            pad = np.pad(grid, 1, constant_values=-np.inf)
+            grid = np.max(
+                [
+                    pad[1 + a : 1 + a + self.nx, 1 + b : 1 + b + self.ny]
+                    for a in (-1, 0, 1)
+                    for b in (-1, 0, 1)
+                ],
+                axis=0,
+            )
+        self.grid = grid
+
+    def depth(self, X):
+        """How far points are behind the surface (positive: inside the body)."""
+        h, x, y = self.m.coords(X)
+        ix, iy = ((x - self.x0) / self.cell).astype(int), ((y - self.y0) / self.cell).astype(int)
+        ok = (ix >= 0) & (ix < self.nx) & (iy >= 0) & (iy < self.ny)
+        S = np.where(
+            ok, self.grid[np.clip(ix, 0, self.nx - 1), np.clip(iy, 0, self.ny - 1)], -np.inf
+        )
+        return np.where(np.isfinite(S), S - h, -np.inf)
+
+
+def _arm_share(obj):
+    names, idx, wts = weight_backup(obj)
+    arm = np.array([any(k in n for k in ("Arm", "Hand", "Sleeve")) for n in names])
+    return (wts * arm[idx]).sum(axis=1)
+
+
+def _islands(data):
+    """Connected piece of the mesh each vertex belongs to (seam twins joined)."""
+    group, gedges, n = data["group"], data["gedges"], data["ngroups"]
+    label = np.arange(n)
+    if len(gedges):
+        a, b = gedges[:, 0], gedges[:, 1]
+        while True:
+            low = np.minimum(label[a], label[b])
+            new = label.copy()
+            np.minimum.at(new, a, low)
+            np.minimum.at(new, b, low)
+            new = new[new]  # jump to the representative's label
+            if np.array_equal(new, label):
+                break
+            label = new
+    return label[group]
+
+
+def _belt_like(P, data, z0, k):
+    """Small separate pieces lying across the hip line in front, as a band (belts, buckles):
+    not belly flesh (the belly rests on them) and not averaged with the layers under them
+    (they ride on the surface, see _carry)."""
+    isl = _islands(data)
+    out = np.zeros(len(P), dtype=bool)
+    ids, counts = np.unique(isl, return_counts=True)
+    for i, cnt in zip(ids, counts, strict=True):
+        if cnt > 0.08 * len(P):  # the body itself, not an accessory
+            continue
+        sel = isl == i
+        z = P[sel, 2]
+        if not (z.min() < z0 + 0.03 * k and z.max() > z0 - 0.04 * k and (P[sel, 1] < 0).any()):
+            continue
+        X = P[sel] - P[sel].mean(axis=0)
+        small = np.ptp(P[sel], axis=0).max() < 0.08 * k  # a buckle, a loop
+        axis = np.linalg.eigh(X.T @ X)[1][:, -1]  # the piece's long direction
+        if small or abs(axis[2]) < 0.5:  # a band round the hips, not a strip down the body
+            out |= sel
+    return out
+
+
+def _shared_weights(m, meshes, regions):
+    """Region weights shared by every layer at one spot (skin, bra, straps): the meshes
+    have their own skin weights, so per-vertex weights would move the bra and the skin
+    under it by different amounts and the skin would show through."""
+    field = _Field(m)
+    for obj in meshes:
+        w = regions[obj.name]
+        sel = w > 0.01
+        if sel.any():
+            field.add(mesh_data(obj)["base"][sel], w[sel], np.ones(int(sel.sum())))
+    if field.sum is None:
+        return regions
+    field.finish(1)
+    out = {}
+    for obj in meshes:
+        w = regions[obj.name]
+        out[obj.name] = field.at(mesh_data(obj)["base"]) * np.minimum(w / 0.05, 1.0)
+    return out
+
+
+def _physics_setup(frames, meshes):
+    """What never changes for this character: triangles, vertex areas, the breast regions,
+    the surfaces flesh rests on, where the outfit's cups are and what accessories lie on."""
+    key = tuple(o.name for o in meshes)
+    if _phys.get("key") == key:
+        return _phys
+    _phys.clear()
+    _phys["key"] = key
+    k = frames["lm"]["k"]
+    per = {}
+    for obj in meshes:
+        P = mesh_data(obj)["base"]
+        tris = _mesh_triangles(obj)
+        cross = np.cross(P[tris[:, 1]] - P[tris[:, 0]], P[tris[:, 2]] - P[tris[:, 0]])
+        area = np.zeros(len(P))
+        for c in range(3):
+            np.add.at(area, tris[:, c], np.linalg.norm(cross, axis=1) / 6.0)
+        per[obj.name] = {
+            "tris": tris,
+            "area": area,
+            "arm": _arm_share(obj),
+            "bf": body_fraction(obj),
+        }
+    _phys["mesh"] = per
+    # the breasts: region per side (the shaping's own mask), surface without both breasts
+    chest = {}
+    for side, sx in (("L", 1.0), ("R", -1.0)):
+        m = frames[f"chest_{side}"]
+        if m is None:
+            continue
+        regions = {}
+        for obj in meshes:
+            data = mesh_data(obj)
+            P = data["base"]
+            h = m.coords(P)[0]
+            w = np.maximum(smoothstep(0.0, 0.5, data["w"][side]), 0.8 * footprint(P, m))
+            w = w * smoothstep(-0.012, 0.012, h) * (1 - smoothstep(0.3, 0.6, per[obj.name]["arm"]))
+            w = w * smoothstep(-0.005, 0.01, sx * P[:, 0])
+            if "_cloth_" not in data["part"]:
+                w = w * 0.0
+            regions[obj.name] = w
+        chest[side] = {"m": m, "w": _shared_weights(m, meshes, regions)}
+    pts = []
+    for obj in meshes:
+        P = mesh_data(obj)["base"]
+        keep = (per[obj.name]["bf"] > 0.5) & (per[obj.name]["arm"] < 0.4)
+        for side in chest:
+            keep &= footprint(P, chest[side]["m"], 1.25) <= 0  # whole columns under the breasts
+        pts.append(P[keep])
+    body_no_breasts = np.concatenate(pts)
+    for side in chest:
+        c = chest[side]
+        c["surface"] = _HeightMap(c["m"], body_no_breasts)
+        c["depth0"] = {o.name: c["surface"].depth(mesh_data(o)["base"]) for o in meshes}
+    _phys["chest"] = chest
+    # the belly rests on the hips, pubis and thighs: the body without the belly region
+    mb = frames["belly"]
+    wide = {"yc": 0.0, "wx": 0.13 * k, "sag": 1.0}
+    pts = []
+    for obj in meshes:
+        P = mesh_data(obj)["base"]
+        keep = (per[obj.name]["bf"] > 0.5) & (per[obj.name]["arm"] < 0.4)
+        above = P[:, 2] > fold_line(mb, {}, k)  # the belly mass; below it: what it rests on
+        keep &= ~((belly_mask(P, mb, k, wide) > 0.03) & above)
+        for side in chest:
+            keep &= footprint(P, chest[side]["m"], 1.25) <= 0
+        pts.append(P[keep])
+    belts = {}
+    extra = []
+    for obj in meshes:
+        data = mesh_data(obj)
+        belts[obj.name] = _belt_like(data["base"], data, fold_line(mb, {}, k), k)
+        extra.append(data["base"][belts[obj.name]])  # the belly rests on them too
+    surf = _HeightMap(mb, np.concatenate(pts + extra))
+    _phys["belly"] = {
+        "belts": belts,
+        "surface": surf,
+        "depth0": {o.name: surf.depth(mesh_data(o)["base"]) for o in meshes},
+    }
+    _phys["links"] = _accessory_links(frames, meshes, per)
+    return _phys
+
+
+def _accessory_links(frames, meshes, per):
+    """For keeping accessories on the shaped body: the small separate pieces of the outfit
+    below the chest (belts, buckles, ropes, bags, bows, frills), each vertex tied to the
+    body or garment surface under it in the original pose: its 4 nearest vertices there
+    (within 5 cm), their weights, the surface's direction there and the vertex's offset
+    from it."""
+    from mathutils.kdtree import KDTree
+
+    lm = frames["lm"]
+    lows = [
+        frames[f"chest_{s}"].B[2] - frames[f"chest_{s}"].b_down
+        for s in "LR"
+        if frames.get(f"chest_{s}") is not None
+    ]
+    top = min(lows) if lows else lm["spine1"][2]
+    names, b_mesh, b_vert, acc = [], [], [], {}
+    for obj in meshes:
+        data = mesh_data(obj)
+        if "_cloth_" not in data["part"]:
+            continue
+        P = data["base"]
+        isl = _islands(data)
+        _, inv, cnt = np.unique(isl, return_inverse=True, return_counts=True)
+        small = (cnt <= 0.08 * len(P))[inv.ravel()]  # not the body itself (as for belts)
+        zone = (P[:, 2] > lm["knee"][2]) & (P[:, 2] < top) & (per[obj.name]["arm"] < 0.4)
+        body = zone & ~small & (per[obj.name]["bf"] > 0.5)
+        names.append(obj.name)
+        b_mesh.append(np.full(int(body.sum()), len(names) - 1))
+        b_vert.append(np.nonzero(body)[0])
+        acc[obj.name] = np.nonzero(zone & small)[0]
+    if not names or not sum(len(v) for v in b_vert):
+        return None
+    b_mesh, b_vert = np.concatenate(b_mesh), np.concatenate(b_vert)
+    Pb = np.zeros((len(b_vert), 3))
+    Nb = np.zeros((len(b_vert), 3))
+    for i, name in enumerate(names):
+        sel = b_mesh == i
+        obj = bpy.data.objects[name]
+        data = mesh_data(obj)
+        Pb[sel] = data["base"][b_vert[sel]]
+        Nb[sel] = _normals(obj, data["base"], data)[b_vert[sel]]  # as computed when shaped
+    tree = KDTree(len(Pb))
+    for i, co in enumerate(Pb):
+        tree.insert(co, i)
+    tree.balance()
+    links = {}
+    for name, ai in acc.items():
+        if not len(ai):
+            continue
+        P = mesh_data(bpy.data.objects[name])["base"]
+        idx = np.zeros((len(ai), 4), dtype=np.int64)
+        dist = np.full((len(ai), 4), np.inf)
+        for j, a in enumerate(ai):
+            for c, (_, i, dd) in enumerate(tree.find_n(P[a], 4)):
+                idx[j, c], dist[j, c] = i, dd
+        near = dist[:, 0] < 0.05
+        ai, idx, dist = ai[near], idx[near], dist[near]
+        if not len(ai):
+            continue
+        w = 1.0 / np.maximum(dist, 0.002)
+        w = np.where(np.isfinite(dist), w, 0.0)
+        w /= w.sum(axis=1, keepdims=True)
+        anchor = np.einsum("nc,ncx->nx", w, Pb[idx])
+        n0 = np.einsum("nc,ncx->nx", w, Nb[idx])
+        n0 /= np.linalg.norm(n0, axis=1, keepdims=True) + 1e-12
+        reach = 1 - smoothstep(0.03, 0.05, dist[:, 0])  # far from the body: less carried
+        links[name] = (ai, idx, w, P[ai] - anchor, n0, reach)
+    return {"names": names, "mesh": b_mesh, "vert": b_vert, "Pb": Pb, "acc": links}
+
+
+def _rotate(v, a, b):
+    """Rotate vectors v by the rotations that take unit vectors a onto unit vectors b."""
+    c = np.einsum("ij,ij->i", a, b)
+    axis = np.cross(a, b)
+    s = np.linalg.norm(axis, axis=1)
+    k = axis / np.maximum(s, 1e-12)[:, None]
+    kv = np.einsum("ij,ij->i", k, v)
+    return v * c[:, None] + np.cross(k, v) * s[:, None] + k * (kv * (1 - c))[:, None]
+
+
+def _carry(items):
+    """Accessories ride on the shaped body: each vertex moves with the surface it lay on
+    (its 4 nearest body vertices) and keeps its offset from it, turned with the surface. So
+    a belt, rope or bag follows the belly and hips and is never swallowed by them; a belt
+    under a hanging belly goes with the skin into the fold beneath it."""
+    links = _phys.get("links")
+    if not links or not links["acc"]:
+        return
+    byname = {obj.name: (obj, data, P, Q) for obj, data, P, Q in items}
+    names, b_mesh, b_vert = links["names"], links["mesh"], links["vert"]
+    Qb, Nb = links["Pb"].copy(), np.zeros_like(links["Pb"])
+    for i, name in enumerate(names):
+        sel = b_mesh == i
+        if not sel.any() or name not in byname:
+            continue
+        obj, data, P, Q = byname[name]
+        Qb[sel] = Q[b_vert[sel]]
+    moved = np.linalg.norm(Qb - links["Pb"], axis=1) > 5e-4
+    if not moved.any():
+        return
+    for i, name in enumerate(names):
+        sel = b_mesh == i
+        if sel.any() and moved[sel].any():
+            obj, data, P, Q = byname[name]
+            Nb[sel] = _normals(obj, Q, data)[b_vert[sel]]
+    for name, (ai, idx, w, offset, n0, reach) in links["acc"].items():
+        if name not in byname:
+            continue
+        obj, data, P, Q = byname[name]
+        use = moved[idx].any(axis=1)
+        if not use.any():
+            continue
+        a, ix, ww = ai[use], idx[use], w[use]
+        anchor = np.einsum("nc,ncx->nx", ww, Qb[ix])
+        n1 = np.einsum(
+            "nc,ncx->nx", ww, np.where(moved[ix][:, :, None], Nb[ix], n0[use][:, None, :])
+        )
+        n1 /= np.linalg.norm(n1, axis=1, keepdims=True) + 1e-12
+        target = anchor + _rotate(offset[use], n0[use], n1)
+        Q[a] += reach[use][:, None] * (target - Q[a])
+
+
+def _normals(obj, X, data):
+    """Vertex normals of a shape (seam twins averaged, lightly smoothed)."""
+    tris = _phys["mesh"][obj.name]["tris"]
+    face = np.cross(X[tris[:, 1]] - X[tris[:, 0]], X[tris[:, 2]] - X[tris[:, 0]])
+    n = np.zeros_like(X)
+    for c in range(3):
+        np.add.at(n, tris[:, c], face)
+    n = smooth_field(n, data, iterations=3, lam=0.5)
+    return n / (np.linalg.norm(n, axis=1, keepdims=True) + 1e-12)
+
+
+def _rest_on(items, surface, depth0, weights, margin=0.002, most=0.035):
+    """Flesh that sank into the surface below it rests on it (pushed back out along the
+    frame's normal; only contact the original shape did not have, at most `most`)."""
+    for obj, _data, _P, Q in items:
+        w = weights[obj.name]
+        sel = w > 0.1
+        if not sel.any():
+            continue
+        extra = surface.depth(Q) + margin - np.maximum(depth0[obj.name] + margin, 0.0)
+        push = np.where(sel & np.isfinite(extra) & (extra > 0) & (extra < most), extra, 0.0)
+        Q += (push * w)[:, None] * surface.m.N[None, :]
+
+
+class _Field:
+    """One value per spot of a mass, shared by every layer there: values of all vertices
+    are averaged into cells across the mass (frame x, y of the original shape) and blurred,
+    then read back. So skin and the clothes on it always move together (no gaps). Values
+    are numbers or vectors."""
+
+    def __init__(self, m, cell=0.008, span=0.3):
+        self.m, self.cell, self.span = m, cell, span
+        self.n = int(2 * span / cell)
+        self.sum = None
+        self.cnt = np.zeros((self.n, self.n))
+
+    def _cells(self, P):
+        _, x, y = self.m.coords(P)
+        ix = np.clip(((x + self.span) / self.cell).astype(int), 0, self.n - 1)
+        iy = np.clip(((y + self.span) / self.cell).astype(int), 0, self.n - 1)
+        return ix, iy
+
+    def add(self, P, values, weight):
+        ix, iy = self._cells(P)
+        if self.sum is None:
+            self.sum = np.zeros((self.n, self.n) + values.shape[1:])
+        np.add.at(self.sum, (ix, iy), values * weight.reshape((-1,) + (1,) * (values.ndim - 1)))
+        np.add.at(self.cnt, (ix, iy), weight)
+
+    def finish(self, blur):
+        n = self.n
+        s = self.sum if self.sum is not None else np.zeros((n, n))
+        extra = (1,) * (s.ndim - 2)
+        cnt = self.cnt.reshape(self.cnt.shape + extra)
+        g = np.where(cnt > 1e-9, s / np.maximum(cnt, 1e-9), 0.0)
+        c = (self.cnt > 1e-9).astype(float)
+        padw = ((1, 1), (1, 1)) + ((0, 0),) * len(extra)
+        for _ in range(blur):  # blur the values where there are some (normalised)
+            pg, pc = np.pad(g * c.reshape(c.shape + extra), padw), np.pad(c, 1)
+            sg = sum(
+                pg[1 + a : 1 + a + n, 1 + b : 1 + b + n] for a in (-1, 0, 1) for b in (-1, 0, 1)
+            )
+            sc = sum(
+                pc[1 + a : 1 + a + n, 1 + b : 1 + b + n] for a in (-1, 0, 1) for b in (-1, 0, 1)
+            )
+            sce = sc.reshape(sc.shape + extra)
+            g = np.where(sce > 0, sg / np.maximum(sce, 1e-9), 0.0)
+            c = np.minimum(sc, 1.0)
+        self.grid, self.cover = g, c
+
+    def at(self, P):
+        ix, iy = self._cells(P)
+        return self.grid[ix, iy]
+
+    def covered(self, P):
+        ix, iy = self._cells(P)
+        return self.cover[ix, iy]
+
+
+def _cleavage(items, chest, m, k, share=0.9):
+    """The skin and cloth between the breasts follow the breasts' inner sides (forward and
+    up, never sideways), so no canyon opens between the cups: near the centre line, what
+    has little breast weight moves as the breast tissue beside it does."""
+    if not chest:
+        return
+    sides = list(chest.values())
+    Bz = float(np.mean([c["m"].B[2] for c in sides]))
+    B = np.mean([c["m"].B for c in sides], axis=0)
+    N = np.mean([c["m"].N for c in sides], axis=0)
+    N /= np.linalg.norm(N)
+    field = _Field(m, cell=0.006, span=0.4)
+    wsum, moved = {}, False
+    for obj, _data, P, Q in items:
+        w = sum(c["w"][obj.name] for c in sides)
+        wsum[obj.name] = w
+        sel = w > 0.05
+        if sel.any():
+            moved |= bool(np.abs(Q[sel] - P[sel]).max() > 1e-7)
+            field.add(P[sel], (Q - P)[sel], (w * w)[sel])
+    if field.sum is None or not moved:
+        return
+    field.finish(5)
+    for obj, _data, P, Q in items:
+        w = np.minimum(wsum[obj.name], 1.0)
+        near = 1 - smoothstep(0.012 * k, 0.035 * k, np.abs(P[:, 0]))
+        b = (1 - w) * near * smoothstep(Bz - 0.09 * k, Bz - 0.03 * k, P[:, 2])
+        b *= smoothstep(-0.05, -0.02, (P - B) @ N) * field.covered(P)
+        sel = b > 1e-3
+        if not sel.any():
+            continue
+        D = field.at(P[sel])
+        cur = Q[sel] - P[sel]
+        D[:, 0] = cur[:, 0]  # never sideways
+        Q[sel] += (share * b[sel])[:, None] * (D - cur)
+
+
+def _apart(items, c):
+    """Heavy breasts don't grow into each other: on the curved chest wall they hang
+    slightly apart, so most of the lower part's growth towards the centre line turns
+    forward and down instead and the lower poles separate. The upper half still meets in the
+    cleavage."""
+    m = c["m"]
+    out = np.array([1.0 if m.B[0] >= 0 else -1.0, 0.0, 0.0])  # away from the centre line
+    sink = m.N - 0.6 * m.U  # into the hanging lower part: forward and down
+    sink /= np.linalg.norm(sink)
+    for obj, _data, P, Q in items:
+        w = c["w"][obj.name]
+        sel = w > 1e-3
+        if not sel.any():
+            continue
+        d = Q[sel] - P[sel]
+        inward = np.minimum(d[:, 0] * out[0], 0.0)  # towards the centre line
+        y = m.coords(P[sel])[2]
+        share = 0.85 * smoothstep(-0.2, -0.8, y / m.b)  # lower part only
+        a = -inward * share * w[sel]
+        Q[sel] += a[:, None] * out[None, :] + (0.7 * a)[:, None] * sink[None, :]
+
+
+def soft_tissue(items, s, frames):
+    """Resting, layers and accessories, on positions items[i][3] (in place)."""
+    meshes = [obj for obj, *_ in items]
+    phys = _physics_setup(frames, meshes)
+    k = frames["lm"]["k"]
+    size = s["chest_size"]
+    for c in phys["chest"].values():
+        if size > 1.0:
+            _apart(items, c)
+            _rest_on(items, c["surface"], c["depth0"], c["w"])
+    mb = frames["belly"]
+    if size > 1.0:
+        _cleavage(items, phys["chest"], mb, k)
+    arm = {obj.name: phys["mesh"][obj.name]["arm"] for obj in meshes}
+    belts = phys["belly"]["belts"]
+    wb = {
+        obj.name: belly_region(P, mb, s, k)
+        * (1 - smoothstep(0.3, 0.6, arm[obj.name]))
+        * (~belts[obj.name])
+        for obj, data, P, Q in items
+    }
+    _rest_on(items, phys["belly"]["surface"], phys["belly"]["depth0"], wb)
+    for _obj, _data, P, Q in items:  # squeeze at the centre line, then even out the layers
+        Q[:] = P + keep_midline(P, Q - P)
+    _layers_as_one(items, frames, keep={o: belts[o] for o in belts})
+    _carry(items)
+
+
+def _layer_grid(items, frames):
+    """The sparse 3D grid the layers are averaged on, once per character: per part (body,
+    arms) the occupied cells, each cell's 27 neighbours with [1 2 1]-blur weights, and for
+    each vertex the 8 cells it reads back from (trilinear, cell centres)."""
+    key = tuple((obj.name, len(P)) for obj, data, P, Q in items)
+    if _grid_cache.get("key") == key:
+        return _grid_cache["value"]
+    P = np.concatenate([P for obj, data, P, Q in items])
+    arm = np.concatenate([_phys["mesh"][obj.name]["arm"] for obj, *_ in items]) > 0.5
+    cell = LAYER_RADIUS / 1.5
+    origin = P.min(axis=0) - 3 * cell
+    dims = np.ceil((P.max(axis=0) - origin) / cell).astype(np.int64) + 4
+
+    def code(ijk):
+        return (ijk[:, 0] * dims[1] + ijk[:, 1]) * dims[2] + ijk[:, 2]
+
+    offsets = np.array([(a, b, c) for a in (-1, 0, 1) for b in (-1, 0, 1) for c in (-1, 0, 1)])
+    blur = np.prod(np.where(offsets == 0, 0.5, 0.25), axis=1)
+    below_neck = P[:, 2] < frames["lm"]["neck"][2]
+    outfit = np.concatenate(
+        [np.full(len(P_), "_cloth_" in data["part"]) for obj, data, P_, Q in items]
+    )
+    parts = []
+    for part in (False, True):  # body, arms: they don't mix
+        sel = np.nonzero(below_neck & outfit & (arm == part))[0]
+        if not len(sel):
+            continue
+        g = (P[sel] - origin) / cell
+        own = code(np.floor(g).astype(np.int64))
+        cells, vox = np.unique(own, return_inverse=True)
+        n = len(cells)
+
+        def find(codes, cells=cells, n=n):  # cell index, or n (an empty cell)
+            pos = np.clip(np.searchsorted(cells, codes), 0, n - 1)
+            return np.where(cells[pos] == codes, pos, n)
+
+        ijk = np.stack(
+            [cells // (dims[1] * dims[2]), (cells // dims[2]) % dims[1], cells % dims[2]], 1
+        )
+        nb = np.stack([find(code(ijk + o)) for o in offsets], axis=1)
+        f = g - 0.5
+        j = np.floor(f).astype(np.int64)
+        fr = f - j
+        corners, weights = [], []
+        for o in offsets[(offsets >= 0).all(axis=1)]:
+            corners.append(find(code(j + o)))
+            weights.append(np.prod(np.where(o == 1, fr, 1 - fr), axis=1))
+        parts.append((sel, vox.ravel(), n, nb, np.stack(corners, 1), np.stack(weights, 1)))
+    value = (parts, blur)
+    _grid_cache["key"], _grid_cache["value"] = key, value
+    return value
+
+
+def _layers_as_one(items, frames, keep=None, passes=2):
+    """Everything lying on the skin moves with it: each vertex's change becomes the average
+    change of everything within about LAYER_RADIUS of it in the original pose (any mesh;
+    larger movements count more, so a little-moved accessory doesn't hold the skin under it
+    back). Skin, clothes, trims, frills and jewellery on the surface then move together,
+    while surfaces further apart (the front and underside of a breast) keep their own
+    motion. Arms and the body don't mix; only the outfit's meshes (body and clothes) take
+    part, below the neck (hair and head parts keep their own shape); vertices in
+    `keep` (belts and buckles) keep their own change. Averaged on a sparse 3D grid,
+    blurred and read back smoothly."""
+    D = np.concatenate([Q - P for obj, data, P, Q in items])
+    if not (np.abs(D) > 1e-7).any():
+        return
+    parts, blur = _layer_grid(items, frames)
+    fixed = np.concatenate(
+        [
+            keep.get(obj.name, np.zeros(len(P), dtype=bool))
+            if keep
+            else np.zeros(len(P), dtype=bool)
+            for obj, data, P, Q in items
+        ]
+    )
+    for _ in range(passes):
+        new = D.copy()
+        for sel, vox, n, nb, corners, weights in parts:
+            d = D[sel]
+            w = (np.linalg.norm(d, axis=1) + 0.001) * ~fixed[sel]
+            acc = np.zeros((n + 1, 4))
+            for c in range(3):
+                acc[:n, c] = np.bincount(vox, w * d[:, c], minlength=n)
+            acc[:n, 3] = np.bincount(vox, w, minlength=n)
+            smooth = np.zeros((n + 1, 4))
+            for k in range(len(blur)):
+                smooth[:n] += blur[k] * acc[nb[:, k]]
+            val = np.zeros((len(sel), 4))
+            for c in range(corners.shape[1]):
+                val += weights[:, c : c + 1] * smooth[corners[:, c]]
+            ok = (val[:, 3] > 1e-9) & ~fixed[sel]
+            new[sel[ok]] = val[ok, :3] / val[ok, 3:4]
+        D = new
+    start = 0
+    for _obj, _data, P, Q in items:
+        Q[:] = P + D[start : start + len(P)]
+        start += len(P)
+
+
 def recompute(context=None):
     scene = bpy.context.scene
     meshes = [
@@ -771,11 +1912,20 @@ def recompute(context=None):
     s = {key: getattr(scene, f"ap_{key}") for key in SLIDERS}
     frames = body_frames()
     deltas = skirt_deltas(skeleton(), s["skirt_length"])
+    items = []
+    shared = chest_shared(meshes, frames)
     for obj in meshes:
         data = mesh_data(obj)
+        data["chest_shared"] = shared[obj.name]
         P = data["base"]
-        d = displacement(P, data, s, frames)
-        d = keep_midline(P, smooth_field(d, data))
+        d = smooth_field(displacement(P, data, s, frames), data)
+        # the belly only lightly: its fold under the apron keeps its angle
+        d += smooth_field(grow_belly(P, frames["belly"], s, frames["lm"]["k"]), data, iterations=2)
+        d = keep_midline(P, d)
+        items.append((obj, data, P, P + d))
+    soft_tissue(items, s, frames)
+    for obj, data, P, Q in items:
+        d = keep_midline(P, Q - P, squeeze=False)
         fold = belly_fold(P, frames["belly"], s, frames["lm"]["k"])
         if fold.any():  # flesh only: belts and buckles in front keep their shape
             d += fold * smoothstep(0.5, 0.9, body_fraction(obj))[:, None]
@@ -790,6 +1940,26 @@ def recompute(context=None):
 
 def _slider_update(self, context):
     recompute()
+
+
+def _chest_size_update(self, context):
+    if not self.ap_chest_large and self.ap_chest_size > CHEST_MAX + 1e-6:
+        self.ap_chest_size = CHEST_MAX  # (this runs again, then recomputes)
+        return
+    recompute()
+
+
+def _chest_large_update(self, context):
+    if not self.ap_chest_large and self.ap_chest_size > CHEST_MAX + 1e-6:
+        self.ap_chest_size = CHEST_MAX
+
+
+def _get_chest_size(self):
+    return self.ap_chest_size
+
+
+def _set_chest_size(self, value):
+    self.ap_chest_size = value
 
 
 def ensure_keys(obj):
@@ -823,6 +1993,25 @@ def zone_specs():
     s = {key: getattr(scene, f"ap_{key}") for key in SLIDERS}
     specs = {}
     for side, sx in (("L", 1.0), ("R", -1.0)):
+        m = frames.get(f"chest_{side}")
+        if m is None:  # no chest frame: the zone covers nothing
+            specs[("bust", side)] = {
+                "pivot": lm["spine"],
+                "head": lm["spine1"],
+                "dir": np.array([0.0, -1.0, 0.0]),
+                "mask": lambda P: np.zeros(len(P)),
+            }
+        else:
+            specs[("bust", side)] = {
+                "pivot": lm["spine"],  # the upper body sways about the lower spine
+                "head": m.B + m.N * 0.5 * m.hmax,
+                "dir": m.N,
+                "mask": lambda P, m=m, sx=sx: (
+                    footprint(P, m, 1.1)
+                    * smoothstep(-0.012, 0.012, m.coords(P)[0])
+                    * smoothstep(-0.005, 0.01, sx * P[:, 0])
+                ),
+            }
         b = frames[f"butt_{side}"]
         specs[("butt", side)] = {
             "pivot": lm["upleg"] * [sx, 1, 1],  # the leg swings about the hip joint
@@ -1396,9 +2585,7 @@ def normalize_target_orientation(poses, rest):
     pivots = poses["Hips"][:, :3, 3].copy()
     for name, mats in list(poses.items()):
         fixed = mats.copy()
-        fixed[:, :3, 3] = (
-            np.einsum("ij,fj->fi", turn, fixed[:, :3, 3] - pivots) + pivots
-        )
+        fixed[:, :3, 3] = np.einsum("ij,fj->fi", turn, fixed[:, :3, 3] - pivots) + pivots
         fixed[:, :3, :3] = np.einsum("ij,fjk->fik", turn, fixed[:, :3, :3])
         poses[name] = fixed
     return poses
@@ -1774,10 +2961,14 @@ def autoload_motions(reload=False):
 @bpy.app.handlers.persistent
 def _on_file_loaded(_dummy=None):
     global _capabilities
-    _cache.clear()
+    for cache in (_cache, _phys, _shared_cache, _grid_cache):
+        cache.clear()
     _capabilities = None
     stop_preview(skeleton())
     autoload_motions(reload=True)
+    scene = bpy.context.scene
+    if getattr(scene, "ap_chest_size", 1.0) > CHEST_MAX + 1e-6:
+        scene.ap_chest_large = True
 
 
 def _autoload_soon():
@@ -1998,7 +3189,13 @@ def preset_data(scene):
 
 def apply_preset_data(scene, data):
     """Set every value of a preset on this character and rebuild shape and zones."""
-    for key, value in data.get("sliders", {}).items():
+    sliders = dict(data.get("sliders", {}))
+    for old, new in RENAMED.items():  # older Tightness is 1 - Softness
+        if old in sliders and new not in sliders:
+            sliders[new] = 1.0 - sliders.pop(old)
+    if sliders.get("chest_size", 1.0) > CHEST_MAX + 1e-6:
+        scene.ap_chest_large = True  # a preset made with Larger sizes
+    for key, value in sliders.items():
         if key in SLIDERS:
             setattr(scene, f"ap_{key}", value)
     for part, values in data.get("physics", {}).items():
@@ -2114,6 +3311,18 @@ class AP_OT_setup(bpy.types.Operator):
         return {"FINISHED"}
 
 
+def draw_slider(layout, scene, key):
+    """One shape slider; chest Size gets the Larger toggle beside it (with it on, the
+    slider goes beyond 2.2)."""
+    if key != "chest_size":
+        layout.prop(scene, f"ap_{key}", text=SLIDERS[key][0], slider=True)
+        return
+    row = layout.row(align=True)
+    prop = "ap_chest_size_large" if scene.ap_chest_large else "ap_chest_size"
+    row.prop(scene, prop, text=SLIDERS[key][0], slider=True)
+    row.prop(scene, "ap_chest_large", text="Larger", toggle=True)
+
+
 class AP_OT_reset(bpy.types.Operator):
     bl_idname = "ap.reset_sliders"
     bl_label = "Reset shape"
@@ -2122,6 +3331,7 @@ class AP_OT_reset(bpy.types.Operator):
     def execute(self, context):
         for key, spec in SLIDERS.items():
             setattr(context.scene, f"ap_{key}", spec[1])
+        context.scene.ap_chest_large = False
         recompute()
         return {"FINISHED"}
 
@@ -2275,7 +3485,7 @@ class AP_PT_panel(bpy.types.Panel):
                 continue
             for key, spec in SLIDERS.items():
                 if spec[4] == group and (group != "Clothes" or capabilities["skirt"]):
-                    box.prop(scene, f"ap_{key}", text=spec[0], slider=True)
+                    draw_slider(box, scene, key)
             if group == "Clothes":
                 if capabilities["skirt"]:
                     box.prop(scene, "ap_hide_skirt", text="Hide skirt (Blender only)")
@@ -2330,6 +3540,8 @@ class AP_PT_panel(bpy.types.Panel):
             sub.label(text="Chest settings also move the ears", icon="INFO")
         elif not getattr(scene, f"ap_jz_{part}"):
             sub.label(text=f"{part.capitalize()} jiggle is off", icon="INFO")
+        elif part == "bust":
+            sub.label(text="Adds to the game's own chest physics", icon="INFO")
         if supported_physics:
             feel = spring_feel(
                 getattr(scene, f"ap_phys_{part}_spring"),
@@ -2384,13 +3596,37 @@ CLASSES = (
 def register():
     S = bpy.types.Scene
     for key, (label, default, lo, hi, _, desc) in SLIDERS.items():
+        hard_lo, hard_hi = LIMITS.get(key, (lo, hi))
         setattr(
             S,
             f"ap_{key}",
             bpy.props.FloatProperty(
-                name=label, description=desc, default=default, min=lo, max=hi, update=_slider_update
+                name=label,
+                description=desc,
+                default=default,
+                min=hard_lo,
+                max=hard_hi,
+                soft_min=lo,
+                soft_max=hi,
+                update=_chest_size_update if key == "chest_size" else _slider_update,
             ),
         )
+    S.ap_chest_large = bpy.props.BoolProperty(
+        name="Larger sizes",
+        description="Chest sizes above 2.2: the slider then goes up to 4 (type up to 6)",
+        default=False,
+        update=_chest_large_update,
+    )
+    S.ap_chest_size_large = bpy.props.FloatProperty(  # the same value, a longer slider
+        name="Size",
+        description="Breast volume. 1: the game's size. Type a value for more than 4",
+        min=LIMITS["chest_size"][0],
+        max=LIMITS["chest_size"][1],
+        soft_min=SLIDERS["chest_size"][2],
+        soft_max=4.0,
+        get=_get_chest_size,
+        set=_set_chest_size,
+    )
     for zone, (label, _, _) in ZONES.items():
         setattr(S, f"ap_jz_{zone}", bpy.props.BoolProperty(default=False))
         setattr(
@@ -2484,6 +3720,8 @@ def unregister():
     S = bpy.types.Scene
     for key in SLIDERS:
         delattr(S, f"ap_{key}")
+    delattr(S, "ap_chest_size_large")
+    delattr(S, "ap_chest_large")
     for zone in ZONES:
         delattr(S, f"ap_jz_{zone}")
         delattr(S, f"ap_ja_{zone}")

@@ -59,7 +59,7 @@ for zone in mod.ZONES:
             }
         )
         zones.append(f"{zone} {count} verts on {len(carriers)} bones")
-        if not carriers:
+        if not carriers and (zone != "bust" or mod.model_capabilities()["chest_shape"]):
             failed.append(f"{zone}: no carrying bones")
         mod.remove_zone(zone)
     except Exception:

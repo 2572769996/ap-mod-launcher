@@ -68,8 +68,10 @@ try:
         if group == "Clothes" and not capabilities["skirt"]:
             continue
         reset()
-        if key == "chest_shape":
+        if key in ("chest_shape", "chest_soft", "chest_round"):  # these show above size 1
             scene.ap_chest_size = 1.3
+        if key == "butt_upper":
+            scene.ap_butt_size = 1.3
         if key.startswith("belly_") and key not in ("belly_fold",):
             scene.ap_belly = 1.3
         if key == "belly_fold_height":
@@ -98,6 +100,26 @@ try:
                 failures.append(f"{key}: moved {escaped} head/hair/accessory vertices")
         print(f"AP slider {key}: {total} vertices")
     reset()
+    if capabilities["chest_shape"]:  # chest Size: 2.2 at most, unless Larger sizes is on
+        scene.ap_chest_size = 3.0
+        if abs(scene.ap_chest_size - mod.CHEST_MAX) > 1e-6:
+            failures.append(f"chest_size: {scene.ap_chest_size} above 2.2 without Larger sizes")
+        mod.recompute()
+        before = snapshot()
+        scene.ap_chest_large = True
+        scene.ap_chest_size_large = 3.0
+        mod.recompute()
+        moved = sum(
+            int((np.linalg.norm(snapshot()[name] - points, axis=1) > 1e-6).sum())
+            for name, points in before.items()
+        )
+        if abs(scene.ap_chest_size - 3.0) > 1e-6 or moved < 10:
+            failures.append(
+                f"chest Larger sizes: size {scene.ap_chest_size}, {moved} vertices moved"
+            )
+        print(f"AP chest Larger sizes: {moved} vertices")
+        scene.ap_chest_large = False
+        reset()
 
     motion_dir = os.path.join(os.path.dirname(bpy.data.filepath), "motions")
     count = mod.load_motions(motion_dir) if os.path.isdir(motion_dir) else 0

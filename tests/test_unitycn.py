@@ -22,4 +22,3 @@ def test_bundle_trailing_payload_is_preserved_when_rebuilt():
     assert parsed.trailing == trailer
     assert rebuilt.endswith(trailer)
     assert parsed.nodes[0].path == "CAB-test"
-

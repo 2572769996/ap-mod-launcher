@@ -56,16 +56,22 @@ Fine-tune single characters afterwards in Blender and use **Export mod** again.
 In Blender, install `blender\ap_mod_tools.py` (Preferences > Add-ons > Install
 from Disk), open the .blend, press N and use the **AP Mod** tab:
 
-- **Chest / Butt / Belly / Body**: shape sliders (size, lift, shape, spacing,
-  height, hips, thighs, waist; belly size, height, width, sag and a fat fold).
+- **Chest / Butt / Belly / Body**: shape sliders. Chest: size (up to 2.2; the **Larger**
+  toggle allows more), softness, lift, depth, roundness, fullness, spread, spacing, height.
+  Belly: size, softness, apron, crease, navel, sag, width, height, fold height, roll and
+  roll height. Butt: size, upper, lift. Hips, thighs, waist. Sliders can be typed beyond
+  their drag range (`LIMITS` in `ap_mod_tools.py`). Skin, clothes and accessories lying on
+  each other move together, and accessories (belts, ropes, bags) ride on the surface they
+  lie on; `blender/validate_character.py` checks every slider on a character.
 - **Clothes**: skirt length (the game's skirt physics bones are shortened or
   lengthened with it), **Hide skirt** (Blender only, to watch the body move) and
   **Remove skirt / tail in game** (also when they are part of the outfit mesh).
-- **Jiggle zones**: butt, belly and thighs. The jiggle is anchored to the bones
-  that already carry the flesh (for example the leg's twist and adjust bones),
-  so without jiggle the body moves exactly like the game's own skinning and
+- **Jiggle zones**: bust, butt, belly and thighs. The jiggle is anchored to the bones
+  that already carry the flesh (for example the leg's twist and adjust bones; the
+  breast bones for the bust, which then jiggles on top of the game's own chest
+  physics), so without jiggle the body moves exactly like the game's own skinning and
   the flesh only shakes in place on top of it.
-- **Physics**: settings per part (chest, butt, belly, thighs): firmness,
+- **Physics**: settings per part (chest, bust, butt, belly, thighs): firmness,
   damping, max travel, sway, strength and gravity, plus a limit for one
   direction per zone (up/down, front/back or side to side) and **Impact reach**
   (a lever: the point that feels the motion sits further out along the leg, so

@@ -187,7 +187,7 @@ class AP_PT_editor_shape(EditorPanel, bpy.types.Panel):
                 continue
             for key, spec in tools.SLIDERS.items():
                 if spec[4] == group:
-                    col.prop(scene, f"ap_{key}", text=spec[0], slider=True)
+                    tools.draw_slider(col, scene, key)
         self.layout.operator("ap.reset_sliders", text="Reset body", icon="LOOP_BACK")
 
 
@@ -252,6 +252,8 @@ class AP_PT_editor_jiggle(EditorPanel, bpy.types.Panel):
             box.prop(scene, f"ap_phys_{part}_{key}", text=spec[0], slider=True)
         if part != "chest" and not getattr(scene, f"ap_jz_{part}"):
             box.label(text=f"{part.capitalize()} jiggle is off", icon="INFO")
+        elif part == "bust":
+            box.label(text="Adds to the game's own chest physics", icon="INFO")
         feel = tools.spring_feel(
             getattr(scene, f"ap_phys_{part}_spring"), getattr(scene, f"ap_phys_{part}_damping")
         )

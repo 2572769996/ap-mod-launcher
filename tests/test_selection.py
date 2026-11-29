@@ -42,4 +42,3 @@ def test_model_cache_checks_the_original_game_bundle(tmp_path: Path):
 
     pack.write_bytes(b"xUPDATED!y")
     assert _load_model_cache(install, slot, "source-key") is None
-
