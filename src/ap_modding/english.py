@@ -20,6 +20,7 @@ Data files are read from the English folder (english/ next to the program).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import struct
@@ -42,6 +43,7 @@ TEXT_FILES = ("strings.translatable.jsonl", "strings.extra.jsonl")
 UI_TEXT = "Assets/ResourcesLang/jp/UI/StaticText/ast_staticTextKeyConfig.asset"
 STARTUP_TEXT = "builtInLangString"  # TextAsset in resources.assets
 NUMBER = re.compile(rb"\d+(?:\.\d+)?")
+WHITESPACE = re.compile(rb"\s+")
 FORMAT_CODE = re.compile(r"\{[^{}]*\}|%[-+0-9.]*[sdfi]")
 PROGRAM_DATA = Path("english")
 LEGACY_DATA = Path("workspace/english")
@@ -191,6 +193,23 @@ def load_translation(english_dir: Path) -> dict[bytes, bytes]:
                 jp, en = entry.get("jp", ""), entry.get("en", "")
                 if en and en != jp:
                     table.setdefault(jp.encode(), en.encode())
+    # Client updates sometimes split a dialogue paragraph into one string per line, or
+    # change a stored line break to spaces. Add only aliases that have one unambiguous
+    # English result across the complete translation set; canonical entries always win.
+    aliases: dict[bytes, set[bytes]] = {}
+    for jp, en in tuple(table.items()):
+        normalized_jp = WHITESPACE.sub(b" ", jp.strip())
+        normalized_en = WHITESPACE.sub(b" ", en.strip())
+        if normalized_jp and normalized_jp != jp:
+            aliases.setdefault(normalized_jp, set()).add(normalized_en)
+        jp_lines = [line.strip() for line in jp.splitlines() if line.strip()]
+        en_lines = [line.strip() for line in en.splitlines() if line.strip()]
+        if len(jp_lines) > 1 and len(jp_lines) == len(en_lines):
+            for jp_line, en_line in zip(jp_lines, en_lines, strict=True):
+                aliases.setdefault(jp_line, set()).add(en_line)
+    for jp, choices in aliases.items():
+        if jp not in table and len(choices) == 1:
+            table[jp] = next(iter(choices))
     return table
 
 
@@ -214,6 +233,10 @@ def translate(raw: bytes, table: dict, templates: dict) -> tuple[bytes | None, b
     if core and core != raw and core in table:  # the game's spaces or breaks around the text
         start = raw.index(core)
         return raw[:start] + table[core].strip() + raw[start + len(core) :], False
+    normalized = WHITESPACE.sub(b" ", core)
+    if normalized and normalized != core and normalized in table:
+        start = raw.index(core)
+        return raw[:start] + table[normalized].strip() + raw[start + len(core) :], False
     if templates and b"\0" not in raw and NUMBER.search(raw):
         english = templates.get(NUMBER.sub(b"\0", raw))
         if english is not None:
@@ -441,6 +464,20 @@ def current_manifest_for(install: GameInstall, package: str) -> Path:
     return manifests[-1]
 
 
+def _pack_stamp(path: Path | None) -> list | None:
+    """Stable, cheap identity across backup/restore copies of a large text pack."""
+    if path is None or not path.exists():
+        return None
+    size = path.stat().st_size
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        digest.update(fh.read(1 << 16))
+        if size > 1 << 16:
+            fh.seek(max(0, size - (1 << 16)))
+            digest.update(fh.read(1 << 16))
+    return [path.name, size, digest.hexdigest()]
+
+
 def find_pool(install: GameInstall, english_dir: Path) -> Path | None:
     """The pack that holds the game's text today. Game updates move the text into a new
     pack (the old one can stay on disk), so the current raw_base catalog decides: the pack
@@ -456,8 +493,15 @@ def find_pool(install: GameInstall, english_dir: Path) -> Path | None:
     cache = english_dir / ".text-pack.json"
     try:
         known = json.loads(cache.read_text(encoding="utf-8"))
-        if known["stamp"] == stamp:
-            return folder / known["pack"] if known["pack"] else None
+        cached = folder / known["pack"] if known["pack"] else None
+        source = original_path(install, cached) if cached is not None else None
+        source_stamp = _pack_stamp(source)
+        if (
+            known["stamp"] == stamp
+            and known.get("pack_stamp") == source_stamp
+            and (cached is None or cached.stem in live)
+        ):
+            return cached
     except (OSError, ValueError, KeyError):
         pass
     preferred = []
@@ -481,8 +525,17 @@ def find_pool(install: GameInstall, english_dir: Path) -> Path | None:
         found = path
         break
     try:
+        source = original_path(install, found) if found is not None else None
+        source_stamp = _pack_stamp(source)
         cache.write_text(
-            json.dumps({"stamp": stamp, "pack": found.name if found else ""}), encoding="utf-8"
+            json.dumps(
+                {
+                    "stamp": stamp,
+                    "pack": found.name if found else "",
+                    "pack_stamp": source_stamp,
+                }
+            ),
+            encoding="utf-8",
         )
     except OSError:
         pass

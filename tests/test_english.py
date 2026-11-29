@@ -8,6 +8,7 @@ import pytest
 from ap_modding.english import (
     available,
     format_codes,
+    load_translation,
     number_templates,
     replace_object,
     resolve,
@@ -66,6 +67,39 @@ def test_spaces_the_game_puts_around_a_line_are_kept():
     table = {"金".encode(): b"Gold"}
     assert translate("金 ".encode(), table, {}) == (b"Gold ", False)
     assert translate(b"  ", table, {}) == (None, False)
+
+
+def test_dialogue_translations_survive_split_lines_and_changed_whitespace(tmp_path: Path):
+    jp = "first Japanese line\nsecond Japanese line"
+    en = "First English line.\nSecond English line."
+    (tmp_path / "strings.translatable.jsonl").write_text(
+        '{"jp": "first Japanese line\\nsecond Japanese line", '
+        '"en": "First English line.\\nSecond English line."}\n',
+        encoding="utf-8",
+    )
+    table = load_translation(tmp_path)
+
+    assert translate(jp.encode(), table, {}) == (en.encode(), False)
+    assert translate(b"second Japanese line", table, {}) == (b"Second English line.", False)
+    assert translate(b"first Japanese line\r\n  second Japanese line", table, {}) == (
+        b"First English line. Second English line.",
+        False,
+    )
+    assert translate(b"  first Japanese line\r\n  second Japanese line  ", table, {}) == (
+        b"  First English line. Second English line.  ",
+        False,
+    )
+
+
+def test_a_split_line_alias_is_not_used_when_its_translation_is_ambiguous(tmp_path: Path):
+    (tmp_path / "strings.translatable.jsonl").write_text(
+        '{"jp":"same\\none","en":"Same A.\\nOne."}\n'
+        '{"jp":"same\\ntwo","en":"Same B.\\nTwo."}\n',
+        encoding="utf-8",
+    )
+    table = load_translation(tmp_path)
+
+    assert translate(b"same", table, {}) == (None, False)
 
 
 def test_start_up_messages_change_only_the_japanese_column():

@@ -120,6 +120,9 @@ class Bundle:
     blocks: list[Block]
     nodes: list[Node]
     raw_blocks: list[bytes]  # stored (still-encrypted) block bytes
+    # Some client builds append an opaque payload after the UnityFS blocks. Unity and
+    # UnityPy leave it alone; it must survive a rebuilt bundle byte-for-byte as well.
+    trailing: bytes = b""
 
     def payload(self, cipher: BlockCipher) -> bytes:
         out = bytearray()
@@ -182,9 +185,18 @@ def parse(buf: bytes) -> Bundle:
     for b in blocks:
         raw_blocks.append(buf[p : p + b.csize])
         p += b.csize
-    if p != len(buf):
-        raise ValueError(f"trailing bytes after blocks: {len(buf) - p}")
-    return Bundle(sig, version, player, engine, flags, cn_blob, blocks, nodes, raw_blocks)
+    return Bundle(
+        sig,
+        version,
+        player,
+        engine,
+        flags,
+        cn_blob,
+        blocks,
+        nodes,
+        raw_blocks,
+        buf[p:],
+    )
 
 
 def build(template: Bundle, cipher: BlockCipher, files: list[tuple[str, int, bytes]]) -> bytes:
@@ -229,6 +241,6 @@ def build(template: Bundle, cipher: BlockCipher, files: list[tuple[str, int, byt
     head += packed_info
     if template.flags & 0x200:
         head += bytes(_align(len(head)) - len(head))
-    out = head + b"".join(raw)
+    out = head + b"".join(raw) + template.trailing
     struct.pack_into(">q", out, size_pos, len(out))
     return bytes(out)
