@@ -93,6 +93,33 @@ class Manifest:
     def pack_names(self) -> list[str]:
         return [decode_key(self.data, self.packs.at(i) + 16) for i in range(self.packs.count)]
 
+    def pack_fingerprints(self) -> dict[str, tuple[int, int]]:
+        """Pack name -> (byte size, CRC32) recorded by the current game manifest."""
+        out = {}
+        for i in range(self.packs.count):
+            rec = self.packs.at(i)
+            out[decode_key(self.data, rec + 16)] = (
+                struct.unpack_from("<q", self.data, rec + 32)[0],
+                struct.unpack_from("<I", self.data, rec + 44)[0],
+            )
+        return out
+
+    def pack_layouts(self) -> dict[str, frozenset[tuple[int, int]]]:
+        """Pack name -> its bundle (offset, size) layout, built in one manifest pass."""
+        names = self.pack_names()
+        layouts: dict[str, set[tuple[int, int]]] = {name: set() for name in names}
+        for i in range(self.bundles.count):
+            rec = self.bundles.at(i)
+            pack = struct.unpack_from("<I", self.data, rec + 32)[0]
+            if pack < len(names):
+                layouts[names[pack]].add(
+                    (
+                        struct.unpack_from("<q", self.data, rec + 36)[0],
+                        struct.unpack_from("<q", self.data, rec)[0],
+                    )
+                )
+        return {name: frozenset(layout) for name, layout in layouts.items()}
+
     def pack_index(self, pack_stem: str) -> int:
         for i in range(self.packs.count):
             if decode_key(self.data, self.packs.at(i) + 16) == pack_stem:

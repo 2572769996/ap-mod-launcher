@@ -62,15 +62,32 @@ def _init(metadata: str) -> None:
     _unitypy, _ = configure_unitypy(Path(metadata))
 
 
-def _scan(job: tuple[str, str, str]) -> list[dict]:
-    src, path, read_from = job  # read_from: the original file (backup while patched)
+def _scan(job: tuple[str, str, str, int, int]) -> list[dict]:
+    # read_from: the original file (backup while patched); size/CRC come from the
+    # current manifest and identify a replaced pack even when its filename stays the same.
+    src, path, read_from, pack_size, pack_crc = job
     out = []
     try:
         raw = Path(read_from).read_bytes()
     except OSError as exc:
-        return [{"src": src, "pack": Path(path).name, "error": str(exc)}]
+        return [
+            {
+                "src": src,
+                "pack": Path(path).name,
+                "pack_size": pack_size,
+                "pack_crc": pack_crc,
+                "error": str(exc),
+            }
+        ]
     for off, size, ok in bundle_spans(raw):
-        rec = {"src": src, "pack": Path(path).name, "offset": off, "size": size}
+        rec = {
+            "src": src,
+            "pack": Path(path).name,
+            "pack_size": pack_size,
+            "pack_crc": pack_crc,
+            "offset": off,
+            "size": size,
+        }
         if not ok:
             rec["error"] = "trailing non-UnityFS data"
             out.append(rec)
@@ -96,27 +113,99 @@ def _scan(job: tuple[str, str, str]) -> list[dict]:
     return out
 
 
-def pack_jobs(install: GameInstall) -> list[tuple[str, str, str]]:
-    """(src, pack path, path to read). Packs are read from their original copy while a
-    patch is installed, so the catalog always describes the original files."""
+def _manifest_pack_state(install: GameInstall) -> dict[str, tuple[tuple[int, int], frozenset]]:
+    """Pack stem -> ((size, CRC), bundle layout), always from the original manifest."""
+    from ap_modding.catalog import current_manifest
+    from ap_modding.installer import original_path
+    from ap_modding.yoo_manifest import Manifest
+
+    path = current_manifest(install)
+    manifest = Manifest.load(original_path(install, path))
+    fingerprints = manifest.pack_fingerprints()
+    layouts = manifest.pack_layouts()
+    return {name: (fingerprints[name], layouts[name]) for name in fingerprints}
+
+
+def pack_jobs(
+    install: GameInstall,
+    state: dict[str, tuple[tuple[int, int], frozenset]] | None = None,
+) -> list[tuple[str, str, str, int, int]]:
+    """(src, pack path, original path, manifest size, manifest CRC)."""
     from ap_modding.installer import original_path
 
+    state = state or _manifest_pack_state(install)
     jobs = []
     for src, folder in (
         ("buildin", install.data_dir / "StreamingAssets/.res/default_package"),
         ("cache", install.data_dir / ".res/default_package/BundleFiles"),
     ):
-        jobs += [(src, str(p), str(original_path(install, p))) for p in sorted(folder.glob("*.r"))]
+        for path in sorted(folder.glob("*.r")):
+            signature = state.get(path.stem)
+            if signature is not None:  # old packs can remain on disk after an update
+                (size, crc), _ = signature
+                jobs.append((src, str(path), str(original_path(install, path)), size, crc))
     return jobs
 
 
-def indexed_packs(index: Path) -> set[str]:
-    done = set()
+def indexed_packs(index: Path) -> dict[str, dict]:
+    """The signatures and bundle layouts represented by each pack in an index."""
+    found = {}
     if index.exists():
         with index.open(encoding="utf-8") as fh:
             for line in fh:
-                done.add(json.loads(line)["pack"])
-    return done
+                rec = json.loads(line)
+                name = Path(rec["pack"]).stem
+                state = found.setdefault(
+                    name, {"signatures": set(), "legacy": False, "layout": set()}
+                )
+                if "pack_size" in rec and "pack_crc" in rec:
+                    state["signatures"].add((rec["pack_size"], rec["pack_crc"]))
+                else:
+                    state["legacy"] = True
+                if "offset" in rec and "size" in rec:
+                    state["layout"].add((rec["offset"], rec["size"]))
+    return found
+
+
+def reconcile_index(
+    index: Path, current: dict[str, tuple[tuple[int, int], frozenset]]
+) -> set[str]:
+    """Keep current packs, migrate legacy records, and remove changed/retired packs.
+
+    Returns pack stems that need no scan. A legacy index can be migrated without reading
+    game payloads when its complete bundle layout still matches the current manifest.
+    """
+    indexed = indexed_packs(index)
+    keep = set()
+    migrate = set()
+    for name, (signature, layout) in current.items():
+        old = indexed.get(name)
+        if old is None:
+            continue
+        signatures = old["signatures"]
+        if not old["legacy"] and signatures == {signature}:
+            keep.add(name)
+        elif old["legacy"] and not signatures and frozenset(old["layout"]) == layout:
+            keep.add(name)
+            migrate.add(name)
+    if not index.exists():
+        return keep
+    unchanged = set(indexed) == keep and not migrate
+    if unchanged:
+        return keep
+    temporary = index.with_suffix(index.suffix + ".tmp")
+    with index.open(encoding="utf-8") as source, temporary.open("w", encoding="utf-8") as out:
+        for line in source:
+            rec = json.loads(line)
+            name = Path(rec["pack"]).stem
+            if name not in keep:
+                continue
+            if name in migrate:
+                signature, _ = current[name]
+                rec["pack_size"], rec["pack_crc"] = signature
+            out.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    temporary.replace(index)
+    return keep
 
 
 def index_game(install: GameInstall, index: Path, log=print, workers: int = 0) -> int:
@@ -125,8 +214,9 @@ def index_game(install: GameInstall, index: Path, log=print, workers: int = 0) -
     import os
 
     workers = workers or max(4, (os.cpu_count() or 8) - 2)
-    done = indexed_packs(index)
-    jobs = [j for j in pack_jobs(install) if Path(j[1]).name not in done]
+    current = _manifest_pack_state(install)
+    done = reconcile_index(index, current)
+    jobs = [j for j in pack_jobs(install, current) if Path(j[1]).stem not in done]
     if not jobs:
         return 0
     index.parent.mkdir(parents=True, exist_ok=True)
@@ -167,14 +257,25 @@ def catalog_current(install: GameInstall, catalog_path: Path) -> bool:
 
     if not catalog_path.exists():
         return False
-    live = set(Manifest.load(current_manifest(install)).pack_names())
+    from ap_modding.installer import original_path
+
+    manifest = Manifest.load(original_path(install, current_manifest(install)))
+    live = manifest.pack_fingerprints()
     try:
         db = sqlite3.connect(f"file:{catalog_path}?mode=ro", uri=True)
         try:
-            known = {Path(p).stem for (p,) in db.execute("SELECT DISTINCT pack FROM bundle")}
+            known = {name: (size, crc) for name, size, crc in db.execute("SELECT * FROM pack")}
         finally:
             db.close()
     except sqlite3.DatabaseError:  # empty or damaged (e.g. an interrupted first start)
         return False
-    on_disk = {Path(p).stem for _, p, _ in pack_jobs(install)}
-    return known == (live & on_disk)
+    on_disk = {
+        path.stem
+        for folder in (
+            install.data_dir / "StreamingAssets/.res/default_package",
+            install.bundle_dir("default"),
+        )
+        for path in folder.glob("*.r")
+    }
+    expected = {name: signature for name, signature in live.items() if name in on_disk}
+    return known == expected

@@ -20,6 +20,7 @@ SCHEMA = """
 CREATE TABLE bundle (id INTEGER PRIMARY KEY, src TEXT, pack TEXT, offset INTEGER, size INTEGER);
 CREATE TABLE path (path TEXT, bundle INTEGER);
 CREATE TABLE cab (cab TEXT PRIMARY KEY, bundle INTEGER);
+CREATE TABLE pack (name TEXT PRIMARY KEY, size INTEGER, crc INTEGER);
 CREATE INDEX path_path ON path(path);
 """
 
@@ -51,7 +52,8 @@ def current_manifest(install: GameInstall) -> Path:
 
 
 def build(index_jsonl: Path, install: GameInstall, out: Path) -> dict[str, int]:
-    live = set(Manifest.load(current_manifest(install)).pack_names())
+    manifest_path = original_path(install, current_manifest(install))
+    live = Manifest.load(manifest_path).pack_fingerprints()
     tmp = out.with_suffix(".tmp")
     tmp.unlink(missing_ok=True)
     db = sqlite3.connect(tmp)
@@ -60,7 +62,16 @@ def build(index_jsonl: Path, install: GameInstall, out: Path) -> dict[str, int]:
     with index_jsonl.open(encoding="utf-8") as handle:
         for line in handle:
             rec = json.loads(line)
-            if "error" in rec or Path(rec["pack"]).stem not in live:
+            name = Path(rec["pack"]).stem
+            if name not in live:
+                skipped += 1
+                continue
+            signature = (rec.get("pack_size"), rec.get("pack_crc"))
+            if None not in signature and signature != live[name]:
+                skipped += 1
+                continue
+            db.execute("INSERT OR IGNORE INTO pack VALUES (?, ?, ?)", (name, *live[name]))
+            if "error" in rec:
                 skipped += 1
                 continue
             cur = db.execute(
