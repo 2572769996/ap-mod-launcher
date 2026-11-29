@@ -454,7 +454,9 @@ def quick_art(install, out_dir: Path = ART_DIR, log=print) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     indexer._init(str(install.data_dir / "il2cpp_data" / "Metadata" / "global-metadata.dat"))
     saved = 0
-    for _, path, read_from in indexer.pack_jobs(install):
+    # Pack jobs gained manifest size/CRC fields in 0.9.14. Only the first three fields
+    # belong to quick-art; tolerate future metadata fields as well.
+    for _, path, read_from, *_ in indexer.pack_jobs(install):
         if Path(path).name not in wanted:
             continue
         try:

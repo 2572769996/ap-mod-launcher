@@ -1,7 +1,13 @@
 import json
 from pathlib import Path
 
-from ap_modding.launcher_api import art_id, library_outfits, mod_info, sort_character_entries
+from ap_modding.launcher_api import (
+    art_id,
+    library_outfits,
+    mod_info,
+    quick_art,
+    sort_character_entries,
+)
 
 
 def test_character_list_is_alphabetical_and_alts_share_configured_art():
@@ -13,6 +19,25 @@ def test_character_list_is_alphabetical_and_alts_share_configured_art():
     assert [c["id"] for c in sort_character_entries(entries)] == ["2", "1", "3"]
     assert art_id("198004") == "104001"
     assert art_id("108001") == "108001"
+
+
+def test_fresh_install_quick_art_accepts_pack_jobs_with_manifest_metadata(
+    tmp_path: Path, monkeypatch
+):
+    from ap_modding import indexer, library
+
+    class Install:
+        data_dir = tmp_path
+
+    monkeypatch.setattr(indexer, "_init", lambda metadata: None)
+    monkeypatch.setattr(
+        indexer,
+        "pack_jobs",
+        lambda install: [("cache", "not-listed.r", "not-listed.r", 123, 456)],
+    )
+    monkeypatch.setattr(library, "load_names", lambda: {})
+
+    assert quick_art(Install(), out_dir=tmp_path / "art") == 0
 
 
 def test_mod_info_names_character_and_changes(tmp_path: Path):
