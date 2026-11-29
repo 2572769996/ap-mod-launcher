@@ -42,6 +42,21 @@ def test_update_replaces_only_program_files_and_preserves_workspace(tmp_path: Pa
     assert edit.read_bytes() == b"user edit"
 
 
+def test_update_reports_progress_while_checking_files(tmp_path: Path):
+    source, target = tmp_path / "new", tmp_path / "old"
+    source.mkdir()
+    target.mkdir()
+    _release(source, "0.9.16", {"src/tool.py": b"new"})
+    messages = []
+
+    update(source, target, dry_run=True, log=messages.append)
+
+    assert messages[0] == "Reading update information..."
+    assert "Checking existing install: 0/1" in messages
+    assert "Checking existing install: 1/1" in messages
+    assert "Verifying update files: 1/1" in messages
+
+
 def test_update_rejects_a_manifest_that_targets_workspace(tmp_path: Path):
     source, target = tmp_path / "new", tmp_path / "old"
     source.mkdir()
@@ -90,3 +105,4 @@ def test_windows_update_wrapper_does_not_quote_a_trailing_backslash():
     wrapper = Path("tools/release/UPDATE.bat").read_text(encoding="utf-8")
     assert '"%~dp0." "%~f1"' in wrapper
     assert '"%~dp0" "%~1"' not in wrapper
+    assert "This can take a few minutes" in wrapper

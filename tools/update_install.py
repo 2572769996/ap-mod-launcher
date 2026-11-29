@@ -67,29 +67,34 @@ def load_manifest(root: Path, required: bool = True) -> dict | None:
     return data
 
 
-def verify(root: Path, manifest: dict) -> None:
+def verify_metadata(root: Path, manifest: dict) -> None:
+    """Cheaply reject incomplete releases before hashing any existing-install files."""
     for entry in manifest["files"]:
         relative = safe_relative(entry["path"])
         path = inside(root, relative)
-        if (
-            not path.is_file()
-            or path.stat().st_size != entry["size"]
-            or digest(path) != entry["sha256"]
-        ):
+        if not path.is_file() or path.stat().st_size != entry["size"]:
             raise ValueError(f"release file failed verification: {relative}")
+
+
+def progress(log, label: str, completed: int, total: int) -> None:
+    interval = max(1, total // 20)
+    if completed == total or completed % interval == 0:
+        log(f"{label}: {completed}/{total}")
 
 
 def update(source: Path, target: Path, dry_run: bool = False, log=print) -> dict:
     source, target = source.resolve(), target.resolve()
     if source == target:
         raise ValueError("source and existing install must be different folders")
+    log("Reading update information...")
     manifest = load_manifest(source)
-    verify(source, manifest)
+    verify_metadata(source, manifest)
     old = load_manifest(target, required=False)
     all_new_paths = [safe_relative(entry["path"]) for entry in manifest["files"]]
     expected = {safe_relative(entry["path"]): entry for entry in manifest["files"]}
     new_paths = []
-    for relative in all_new_paths:
+    log(f"Checking existing install: 0/{len(all_new_paths)}")
+    for number, relative in enumerate(all_new_paths, 1):
         path, entry = inside(target, relative), expected[relative]
         if (
             not path.is_file()
@@ -97,6 +102,13 @@ def update(source: Path, target: Path, dry_run: bool = False, log=print) -> dict
             or digest(path) != entry["sha256"]
         ):
             new_paths.append(relative)
+        progress(log, "Checking existing install", number, len(all_new_paths))
+    log(f"Verifying update files: 0/{len(new_paths)}")
+    for number, relative in enumerate(new_paths, 1):
+        entry = expected[relative]
+        if digest(inside(source, relative)) != entry["sha256"]:
+            raise ValueError(f"release file failed verification: {relative}")
+        progress(log, "Verifying update files", number, len(new_paths))
     old_paths = [safe_relative(entry["path"]) for entry in old["files"]] if old else []
     obsolete = sorted(set(old_paths) - set(all_new_paths), key=lambda p: p.as_posix())
     log(
@@ -125,10 +137,14 @@ def update(source: Path, target: Path, dry_run: bool = False, log=print) -> dict
     try:
         staging.mkdir(parents=True)
         backup.mkdir(parents=True)
-        for relative in new_paths:
+        log(f"Staging update files: 0/{len(new_paths)}")
+        for number, relative in enumerate(new_paths, 1):
             staged = inside(staging, relative)
             staged.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(inside(source, relative), staged)
+            if digest(staged) != expected[relative]["sha256"]:
+                raise OSError(f"staged file failed verification: {relative}")
+            progress(log, "Staging update files", number, len(new_paths))
         staged_manifest = inside(staging, Path(MANIFEST))
         shutil.copy2(source / MANIFEST, staged_manifest)
         transaction_paths = [*new_paths, Path(MANIFEST)]
@@ -151,7 +167,6 @@ def update(source: Path, target: Path, dry_run: bool = False, log=print) -> dict
                 saved.parent.mkdir(parents=True, exist_ok=True)
                 os.replace(destination, saved)
                 backed_up.append(relative)
-        verify(target, manifest)
     except Exception:
         for relative in reversed(installed):
             destination = inside(target, relative)
@@ -177,7 +192,12 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     try:
-        result = update(args.source, args.target, args.dry_run)
+        result = update(
+            args.source,
+            args.target,
+            args.dry_run,
+            log=lambda message: print(message, flush=True),
+        )
     except Exception as exc:
         print(f"Update failed: {exc}", file=sys.stderr)
         print(
