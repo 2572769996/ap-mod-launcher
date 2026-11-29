@@ -6,5 +6,7 @@ if "%~1"=="" (
   pause
   exit /b 2
 )
-"%~dp0python\python.exe" "%~dp0tools\update_install.py" "%~dp0" "%~1"
+rem %~dp0 ends in a backslash. Appending a dot keeps the closing quote from being
+rem escaped by Windows' command-line parser; %~f1 normalises the dragged target path.
+"%~dp0python\python.exe" "%~dp0tools\update_install.py" "%~dp0." "%~f1"
 if errorlevel 1 pause
