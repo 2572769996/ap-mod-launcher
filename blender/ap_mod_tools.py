@@ -48,7 +48,8 @@ Per game physics step (90 per second) the point keeps its speed minus "Damping",
 "Sway" of the body's own movement (the rest moves it rigidly), is pulled back by
 "Firmness" and stays within "Max travel" of rest; "Limit" restricts one direction
 (up/down, front/back or side to side). The game then shows "Strength" of the simulated
-offset: the game's own physics use 20%. The preview computes exactly these steps.
+offset: the game's own physics use 20%. The preview computes exactly these steps, and
+a playing preview is computed again when a setting changes.
 Chest settings are the game's chest component, which also moves the ears. The Bust zone
 adds a jiggle of its own on top of it (jiggle bones under the breast bones, or the spine
 where the body has none), with its own settings and Impact reach.
@@ -57,7 +58,7 @@ where the body has none), with its own settings and Impact reach.
 bl_info = {
     "name": "AP Mod Tools",
     "author": "AP-Modding",
-    "version": (0, 9, 19),
+    "version": (0, 9, 20),
     "blender": (4, 2, 0),
     "location": "3D View > Sidebar (N) > AP Mod",
     "description": "Body sliders, jiggle zones, motion preview and mod export for Azur Promilia",
@@ -70,6 +71,7 @@ import json  # noqa: E402
 import math  # noqa: E402
 import os  # noqa: E402
 import shutil  # noqa: E402
+import time  # noqa: E402
 
 import bpy  # noqa: E402
 import numpy as np  # noqa: E402
@@ -429,6 +431,8 @@ _cache: dict = {}
 _capabilities: dict | None = None
 _motions: dict = {}
 _motion_items: list = []
+_preview_info: dict = {}  # the playing preview: its motion and how far each part moves
+_refresh = {"due": 0.0}  # when the playing preview is simulated again (settings changed)
 
 
 # =========================================================================== helpers
@@ -2148,6 +2152,7 @@ def place_zone_bones(zone):
 def _reach_update(self, context):
     for zone in ZONES:
         place_zone_bones(zone)
+    schedule_preview_refresh()
 
 
 def read_attr(obj, name):
@@ -2433,6 +2438,7 @@ def _amount_update(self, context):
     for zone in ZONES:
         if getattr(self, f"ap_jz_{zone}"):
             apply_zone(zone)
+    schedule_preview_refresh()
 
 
 SKIRT_MASK = "AP_view_skirt"
@@ -2842,6 +2848,7 @@ def bake_preview(arm, scene, motion_key):
     sim_fps = fps / speed if speed < 0.999 else fps
     rest = rest_matrices(arm)
     animated = dict(poses)  # poses before jiggle: children stay relative to these
+    moves = {}  # part -> largest jiggle shown (metres)
     for name, part in jiggle_bones(arm, scene):
         params = physics_params(scene, part)
         if part == "chest":
@@ -2853,6 +2860,7 @@ def bake_preview(arm, scene, motion_key):
             axis = turn @ np.array(LIMIT_AXES[getattr(scene, f"ap_phys_{part}_axis")][0])
             axis /= np.linalg.norm(axis, axis=1, keepdims=True)
         offsets = simulate(poses[name][:, :3, 3], sim_fps, params, axis)
+        moves[part] = max(moves.get(part, 0.0), float(np.linalg.norm(offsets, axis=1).max()))
         poses[name] = poses[name].copy()
         poses[name][:, :3, 3] += offsets
     basis = {}
@@ -2864,10 +2872,72 @@ def bake_preview(arm, scene, motion_key):
             rel = np.linalg.inv(rest[bone.name]) @ rest[bone.parent.name]
             basis[bone.name] = rel @ np.linalg.inv(animated[bone.parent.name]) @ pose
     write_action(arm, "AP_preview", basis, frames)
+    _preview_info.clear()
+    _preview_info.update(motion=motion_key, moves=moves)
     scene.render.fps = int(round(fps))
     scene.frame_start, scene.frame_end = 1, frames
     scene.frame_set(1)
     return frames
+
+
+def preview_running(arm):
+    action = arm.animation_data.action if arm is not None and arm.animation_data else None
+    return action is not None and action.name == "AP_preview"
+
+
+def schedule_preview_refresh(delay=0.3):
+    """Simulate a playing preview again once the settings stop changing: a slider drag
+    changes them many times a second, and one simulation takes up to half a second."""
+    if not preview_running(skeleton()):
+        return
+    _refresh["due"] = time.monotonic() + delay
+    if not bpy.app.timers.is_registered(_refresh_when_due):
+        bpy.app.timers.register(_refresh_when_due, first_interval=delay)
+
+
+def _refresh_when_due():
+    wait = _refresh["due"] - time.monotonic()
+    if wait > 0.01:
+        return wait  # still changing
+    refresh_preview()
+    return None
+
+
+def refresh_preview(scene=None):
+    """Simulate the playing preview again with the current settings and keep playing from
+    the same frame. A motion that cannot be simulated keeps the last good preview."""
+    scene = scene or getattr(bpy.context, "scene", None) or bpy.data.scenes[0]
+    arm = skeleton()
+    key = scene.ap_motion
+    if not preview_running(arm) or (key not in TEST_MOTIONS and key not in _motions):
+        return False
+    frame = scene.frame_current
+    try:
+        frames = bake_preview(arm, scene, key)
+    except (ValueError, np.linalg.LinAlgError):
+        return False
+    scene.frame_set(min(frame, frames))
+    wm = getattr(bpy.context, "window_manager", None)
+    for window in wm.windows if wm else ():
+        for area in window.screen.areas:
+            area.tag_redraw()
+    return True
+
+
+def preview_motion_text(part):
+    """How far the part moved in the playing preview, e.g. 'In Run: moves up to 0.9 mm'."""
+    moves = _preview_info.get("moves", {})
+    if part not in moves:
+        return None
+    key = _preview_info["motion"]
+    name = TEST_MOTIONS[key][0] if key in TEST_MOTIONS else key
+    mm = moves[part] * 1000.0
+    amount = f"{mm:.1f}" if mm < 10 else f"{mm:.0f}"
+    return f"In {name}: moves up to {amount} mm"
+
+
+def _preview_settings_update(self, context):
+    schedule_preview_refresh()
 
 
 def _channelbag(action, arm):
@@ -2925,6 +2995,7 @@ def write_action(arm, name, basis, frames):
 
 def stop_preview(arm):
     if arm is None:
+        _preview_info.clear()
         return
     if arm.animation_data and arm.animation_data.action:
         if arm.animation_data.action.name != "AP_preview":
@@ -2935,6 +3006,7 @@ def stop_preview(arm):
     action = bpy.data.actions.get("AP_preview")
     if action:
         bpy.data.actions.remove(action)
+    _preview_info.clear()
 
 
 def load_motions(directory):
@@ -3226,6 +3298,7 @@ def apply_preset_data(scene, data):
             setattr(scene, f"ap_jz_{zone}", True)
             apply_zone(zone)
     recompute()
+    schedule_preview_refresh()
 
 
 def save_preset(scene, name):
@@ -3361,6 +3434,7 @@ class AP_OT_jiggle_toggle(bpy.types.Operator):
             setattr(scene, prop, True)
             count = apply_zone(self.zone)
             self.report({"INFO"}, f"{ZONES[self.zone][0]} jiggle: {count} vertices weighted")
+        schedule_preview_refresh()
         return {"FINISHED"}
 
 
@@ -3554,6 +3628,9 @@ class AP_PT_panel(bpy.types.Panel):
                 getattr(scene, f"ap_phys_{part}_damping"),
             )
             sub.label(text=feel, icon="FORCE_HARMONIC")
+            moved = preview_motion_text(part)
+            if moved:
+                sub.label(text=moved, icon="PLAY")
         row = sub.row(align=True)
         row.enabled = supported_physics
         row.operator("ap.physics_default", icon="LOOP_BACK")
@@ -3649,6 +3726,7 @@ def register():
         )
     for part in PHYSICS_PARTS:
         for key, (label, lo, hi, _, desc) in PHYSICS.items():
+            moves_bones = key in ("reach", "bounce")
             setattr(
                 S,
                 f"ap_phys_{part}_{key}",
@@ -3658,7 +3736,7 @@ def register():
                     default=PART_DEFAULTS[part][key],
                     min=lo,
                     max=hi,
-                    update=_reach_update if key in ("reach", "bounce") else None,
+                    update=_reach_update if moves_bones else _preview_settings_update,
                 ),
             )
     axes = [(key, label, desc) for key, (_, label, desc) in LIMIT_AXES.items()]
@@ -3666,7 +3744,9 @@ def register():
         setattr(
             S,
             f"ap_phys_{part}_axis",
-            bpy.props.EnumProperty(name="Limit", items=axes, default=PART_AXIS[part]),
+            bpy.props.EnumProperty(
+                name="Limit", items=axes, default=PART_AXIS[part], update=_preview_settings_update
+            ),
         )
     S.ap_preset = bpy.props.EnumProperty(name="Preset", items=_preset_enum)
     S.ap_preset_name = bpy.props.StringProperty(name="Preset name", default="my_preset")
@@ -3705,12 +3785,15 @@ def register():
         default=1.0,
         min=0.1,
         max=1.0,
+        update=_preview_settings_update,
     )
     S.ap_ready = bpy.props.BoolProperty(default=False)
     S.ap_mod_name = bpy.props.StringProperty(default="my_mod")
     S.ap_mod_dir = bpy.props.StringProperty(default="//../mods", subtype="DIR_PATH")
     S.ap_motion_dir = bpy.props.StringProperty(default="//motions", subtype="DIR_PATH")
-    S.ap_motion = bpy.props.EnumProperty(name="Motion", items=_motion_enum)
+    S.ap_motion = bpy.props.EnumProperty(
+        name="Motion", items=_motion_enum, update=_preview_settings_update
+    )
     bpy.types.Object.ap_keep = bpy.props.BoolProperty(default=True, update=_keep_update)
     for cls in CLASSES:
         bpy.utils.register_class(cls)
@@ -3721,6 +3804,8 @@ def register():
 def unregister():
     if _on_file_loaded in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(_on_file_loaded)
+    if bpy.app.timers.is_registered(_refresh_when_due):
+        bpy.app.timers.unregister(_refresh_when_due)
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)
     S = bpy.types.Scene

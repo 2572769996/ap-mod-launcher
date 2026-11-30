@@ -86,7 +86,9 @@ from Disk), open the .blend, press N and use the **AP Mod** tab:
   poses; loaded automatically from the motions folder) and procedural tests
   (bounce, hip sway, landing, sudden stop, hop, twist). The preview computes the
   game's physics steps (90 per second, same damping, strength and limits), and
-  **Speed** plays it in slow motion without changing the result.
+  **Speed** plays it in slow motion without changing the result. While it plays,
+  changed physics settings, zones, motion or speed show up after a moment, and the
+  physics panel shows how far the selected part moves in that motion.
 - **Parts**: untick a mesh to remove it (a mesh deleted in Blender is removed
   too). **Export mod** writes `workspace\mods\<name>`.
 

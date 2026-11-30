@@ -258,6 +258,9 @@ class AP_PT_editor_jiggle(EditorPanel, bpy.types.Panel):
             getattr(scene, f"ap_phys_{part}_spring"), getattr(scene, f"ap_phys_{part}_damping")
         )
         box.label(text=feel)
+        moved = tools.preview_motion_text(part)
+        if moved:
+            box.label(text=moved, icon="PLAY")
         box.operator("ap.physics_default", text="Default for this part", icon="LOOP_BACK")
 
 
