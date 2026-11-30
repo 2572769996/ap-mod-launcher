@@ -1,12 +1,17 @@
 import csv
 import io
+import json
 import struct
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from Crypto.Cipher import AES
 
+from ap_modding import english
 from ap_modding.english import (
     available,
+    find_pool,
     format_codes,
     load_translation,
     number_templates,
@@ -16,6 +21,8 @@ from ap_modding.english import (
     text_asset_bytes,
     translate,
 )
+from ap_modding.installation import GameInstall
+from ap_modding.mmap_container import AES_IV, AES_KEY, xor_mmap_in_place
 
 
 def _translation_data(folder: Path) -> None:
@@ -46,6 +53,74 @@ def test_incomplete_translation_data_is_reported(tmp_path: Path):
     assert not available(program)
     status = resolve(program=program, legacy=tmp_path / "legacy")
     assert not status.enabled and "incomplete" in status.reason
+
+
+def _text_pack() -> bytes:
+    """A tiny real text pack: a one-string VStringPool in the game's MMap container."""
+    key = bytes(range(256)) * 16
+    wrapped = AES.new(AES_KEY, AES.MODE_CBC, AES_IV).encrypt(key + bytes([16]) * 16)
+    header = struct.pack("<II", 1, len(wrapped)) + wrapped
+    base, text = len(header), "テキスト".encode()
+    record = struct.pack("<I", len(text)) + text
+    b_start = base + 24
+    section_a = struct.pack("<6i", 24, base, base + 24, base + 24, 0, 1)
+    section_b = struct.pack("<5i", 24 + len(record), b_start, b_start + 20, b_start + 24, 1)
+    data = bytearray(header + section_a + section_b + struct.pack("<i", b_start + 24) + record)
+    xor_mmap_in_place(data, base, key)
+    return bytes(data)
+
+
+@pytest.fixture
+def game(tmp_path: Path, monkeypatch):
+    """A game whose raw_base catalog lists a text pack and one other pack."""
+    install = GameInstall(tmp_path / "game")
+    install.manifest_dir("raw-base").mkdir(parents=True)
+    install.bundle_dir("raw-base").mkdir(parents=True)
+    (install.manifest_dir("raw-base") / "0release_raw_base_package_1.bytes").write_bytes(b"1")
+    catalog = SimpleNamespace(pack_names=lambda: ["textpack", "otherpack"])
+    monkeypatch.setattr(english, "Manifest", SimpleNamespace(load=lambda path: catalog))
+    monkeypatch.setattr(english, "POOL_MIN_BYTES", 0)
+    (install.bundle_dir("raw-base") / "otherpack.r").write_bytes(b"not text")
+    (tmp_path / "english").mkdir()
+    return install, tmp_path / "english", install.bundle_dir("raw-base") / "textpack.r"
+
+
+def test_the_text_pack_is_found_once_a_game_download_finishes(game, monkeypatch):
+    install, english_dir, pack = game
+    assert find_pool(install, english_dir) is None  # new catalog, its packs still downloading
+    reads = []
+    decode = english.decode_mmap_bytes
+    monkeypatch.setattr(english, "decode_mmap_bytes", lambda data: reads.append(1) or decode(data))
+    assert find_pool(install, english_dir) is None
+    assert not reads  # nothing changed: answered without reading the packs again
+    pack.write_bytes(_text_pack())
+    assert find_pool(install, english_dir) == pack
+
+
+def test_a_not_found_answer_of_earlier_versions_is_checked_again(game):
+    install, english_dir, pack = game
+    pack.write_bytes(_text_pack())
+    catalog = install.manifests("raw-base")[-1]
+    stamp = [catalog.name, catalog.stat().st_size, catalog.stat().st_mtime_ns]
+    for old in ({"stamp": stamp, "pack": ""}, {"stamp": stamp, "pack": "", "pack_stamp": None}):
+        (english_dir / ".text-pack.json").write_text(json.dumps(old), encoding="utf-8")
+        assert find_pool(install, english_dir) == pack
+
+
+def test_a_pack_that_cannot_be_read_is_read_again_next_time(game, monkeypatch):
+    install, english_dir, pack = game
+    pack.write_bytes(_text_pack())
+    read_bytes = Path.read_bytes
+
+    def in_use(path):
+        if path == pack:
+            raise PermissionError("in use by the game")
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", in_use)
+    assert find_pool(install, english_dir) is None
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    assert find_pool(install, english_dir) == pack
 
 
 def test_a_line_with_new_numbers_reuses_the_translation_of_the_same_line():

@@ -47,6 +47,7 @@ WHITESPACE = re.compile(rb"\s+")
 FORMAT_CODE = re.compile(r"\{[^{}]*\}|%[-+0-9.]*[sdfi]")
 PROGRAM_DATA = Path("english")
 LEGACY_DATA = Path("workspace/english")
+POOL_MIN_BYTES = 10_000_000  # the text pack is over 100 MB; smaller packs are not read
 REQUIRED_DATA = (
     "strings.translatable.jsonl",
     "ui_text.json",
@@ -104,7 +105,8 @@ def resolve(
         path,
         True,
         False,
-        f"Translation data in {path} does not match this game version.",
+        "The game's text file was not found. Let a game update finish or undo other "
+        "English patches.",
         source,
     )
 
@@ -478,30 +480,54 @@ def _pack_stamp(path: Path | None) -> list | None:
     return [path.name, size, digest.hexdigest()]
 
 
+def _packs_stamp(install: GameInstall, folder: Path, live: set[str]) -> list:
+    """Size and time of every pack the catalog lists, as a scan sees them (the file and
+    the copy it reads). A "not found" answer holds only while none of them changes."""
+    stamp = []
+    for name in sorted(live):
+        path = folder / f"{name}.r"
+        source = original_path(install, path)
+        entry: list = [name]
+        for file in (path,) if source == path else (path, source):
+            try:
+                stat = file.stat()
+                entry += [stat.st_size, stat.st_mtime_ns]
+            except OSError:
+                entry += [None, None]
+        stamp.append(entry)
+    return stamp
+
+
 def find_pool(install: GameInstall, english_dir: Path) -> Path | None:
     """The pack that holds the game's text today. Game updates move the text into a new
     pack (the old one can stay on disk), so the current raw_base catalog decides: the pack
     the translation was made for if it is still listed, else the listed pack that reads as
     the text pool. The translation matches lines by their Japanese text, so it fits a new
-    game version too; lines new in an update stay Japanese. Cached until the catalog
-    changes (decoding 130 MB is slow)."""
+    game version too; lines new in an update stay Japanese. Cached (decoding 130 MB is
+    slow): a found pack while it and the catalog stay the same; "not found" while no
+    listed pack changes. The game writes a new catalog before it downloads the packs, so
+    a scan in between finds nothing until the download is done."""
     english_dir = Path(english_dir)
     manifest = current_manifest_for(install, "raw-base")
     folder = install.bundle_dir("raw-base")
     live = set(Manifest.load(manifest).pack_names())
     stamp = [manifest.name, manifest.stat().st_size, manifest.stat().st_mtime_ns]
+    packs = _packs_stamp(install, folder, live)  # before the scan: a later change counts
     cache = english_dir / ".text-pack.json"
     try:
         known = json.loads(cache.read_text(encoding="utf-8"))
-        cached = folder / known["pack"] if known["pack"] else None
-        source = original_path(install, cached) if cached is not None else None
-        source_stamp = _pack_stamp(source)
-        if (
-            known["stamp"] == stamp
-            and known.get("pack_stamp") == source_stamp
-            and (cached is None or cached.stem in live)
-        ):
-            return cached
+        if known["stamp"] == stamp:
+            if known["pack"]:
+                cached = folder / known["pack"]
+                source_stamp = _pack_stamp(original_path(install, cached))
+                if (
+                    cached.stem in live
+                    and source_stamp is not None
+                    and known.get("pack_stamp") == source_stamp
+                ):
+                    return cached
+            elif known.get("packs") == packs:
+                return None
     except (OSError, ValueError, KeyError):
         pass
     preferred = []
@@ -512,31 +538,34 @@ def find_pool(install: GameInstall, english_dir: Path) -> Path | None:
     candidates = [folder / f"{s}.r" for s in preferred if s in live]
     others = [folder / f"{s}.r" for s in live if s not in preferred]
     others = sorted((f for f in others if f.exists()), key=lambda f: -f.stat().st_size)
-    found = None
+    found, unread = None, False
     for path in candidates + others:
-        if not path.exists() or path.stat().st_size < 10_000_000:
+        if not path.exists() or path.stat().st_size < POOL_MIN_BYTES:
             continue
         try:
             data = original_path(install, path).read_bytes()
+        except OSError:  # in use or still being written
+            unread = True
+            continue
+        try:
             decoded = decode_mmap_bytes(data)
             StringPool(bytes(decoded.content), decoded.content_start)
         except Exception:  # not the text pool
             continue
         found = path
         break
+    if found is None and unread:
+        return None  # not cached: the next look reads that pack again
     try:
-        source = original_path(install, found) if found is not None else None
-        source_stamp = _pack_stamp(source)
-        cache.write_text(
-            json.dumps(
-                {
-                    "stamp": stamp,
-                    "pack": found.name if found else "",
-                    "pack_stamp": source_stamp,
-                }
-            ),
-            encoding="utf-8",
-        )
+        if found is not None:
+            entry = {
+                "stamp": stamp,
+                "pack": found.name,
+                "pack_stamp": _pack_stamp(original_path(install, found)),
+            }
+        else:
+            entry = {"stamp": stamp, "pack": "", "packs": packs}
+        cache.write_text(json.dumps(entry), encoding="utf-8")
     except OSError:
         pass
     return found
