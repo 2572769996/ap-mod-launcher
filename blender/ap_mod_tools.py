@@ -14,7 +14,7 @@ Shaping model
   Spread turns the breast about its base. Size goes to 2.2 (the 0.9.12 range); with
   Larger sizes on, beyond that the 2.2 shape grows as a whole. The breasts rest on the ribs
   and hang slightly apart, and the strip between them follows. Below the game's size the
-  breast shrinks.
+  breast shrinks; below 0.6 the 0.6 shape shrinks as a whole.
 - Butt: a balloon pushed out from inside the pelvis, so a skirt over it moves with it; the
   back of the upper thigh fills out with it. Upper moves volume up or down at any size.
   The Thighs slider leaves the buttock to the butt.
@@ -57,7 +57,7 @@ where the body has none), with its own settings and Impact reach.
 bl_info = {
     "name": "AP Mod Tools",
     "author": "AP-Modding",
-    "version": (0, 9, 17),
+    "version": (0, 9, 19),
     "blender": (4, 2, 0),
     "location": "3D View > Sidebar (N) > AP Mod",
     "description": "Body sliders, jiggle zones, motion preview and mod export for Azur Promilia",
@@ -89,7 +89,7 @@ SLIDERS = {
     "chest_size": (
         "Size",
         1.0,
-        0.6,
+        0.3,
         2.2,
         "Chest",
         "Breast volume. 1: the game's size. For more than 2.2 turn on Larger",
@@ -253,7 +253,7 @@ SLIDERS = {
     ),
 }
 LIMITS = {  # how far typed values may go, where that is beyond the slider's range
-    "chest_size": (0.6, 6.0),  # beyond 2.2 only with Larger sizes on
+    "chest_size": (0.3, 6.0),  # beyond 2.2 only with Larger sizes on
     "chest_shape": (0.0, 3.0),
     "butt_size": (0.3, 4.0),
     "hips": (0.5, 2.5),
@@ -693,6 +693,7 @@ def footprint(P, m, scale=1.0):
 
 
 CHEST_MAX = 2.2  # chest Size's normal range (the 0.9.12 growth's); Larger sizes goes beyond
+CHEST_MIN = 0.6  # the 0.9.12 growth's smallest size; smaller, that shape shrinks as a whole
 
 
 def _grow_0912(P, nrm, m, size, lift, depth, roundness, hs, soft, tip_h, h, y):
@@ -726,19 +727,24 @@ def grow_mound(
     (or keeps it round and wide), Roundness goes from conical (growth at the tip) to full
     and round (growth over the whole breast). Beyond 2.2 (Larger sizes) the 2.2 shape grows
     as a whole (scaled about the base), so a very large breast keeps that round, hanging
-    shape instead of stretching into a long, flat-fronted one. Below 1 it shrinks. `nrm`,
-    `h_spot`: the direction and height shared by every layer at a spot, so the skin and the
-    clothes on it grow alike; `tip_h`: that surface's tip height."""
+    shape instead of stretching into a long, flat-fronted one. Below 1 it shrinks; below 0.6
+    the 0.6 shape shrinks as a whole (its volume goes with Size), as shrinking further along
+    the surface folds up the cups' lower edges. `nrm`, `h_spot`: the direction and height
+    shared by every layer at a spot, so the skin and the clothes on it grow alike; `tip_h`:
+    that surface's tip height."""
     h, _, y = m.coords(P)
     mask = mask * smoothstep(-0.012, 0.012, h)
     soft = float(np.clip(soft, 0.0, 1.0))
     if not mask.any() or abs(size - 1) < 1e-6 and abs(lift) < 1e-6 and abs(soft - 0.5) < 1e-6:
         return np.zeros_like(P)
     hs = h if h_spot is None else h_spot
-    core = min(size, CHEST_MAX)
+    core = min(max(size, CHEST_MIN), CHEST_MAX)
     d = _grow_0912(P, nrm, m, core, lift, depth, roundness, hs, soft, tip_h, h, y) * mask[:, None]
     if size > CHEST_MAX:
         scale = ((size - 1.0) / (CHEST_MAX - 1.0)) ** 0.45
+        d += (scale - 1.0) * (P + d - m.B[None, :]) * mask[:, None]
+    elif size < CHEST_MIN:
+        scale = (max(size, 0.0) / CHEST_MIN) ** (1.0 / 3.0)
         d += (scale - 1.0) * (P + d - m.B[None, :]) * mask[:, None]
     return d
 

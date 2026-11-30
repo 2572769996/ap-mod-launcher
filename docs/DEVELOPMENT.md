@@ -56,7 +56,7 @@ Fine-tune single characters afterwards in Blender and use **Export mod** again.
 In Blender, install `blender\ap_mod_tools.py` (Preferences > Add-ons > Install
 from Disk), open the .blend, press N and use the **AP Mod** tab:
 
-- **Chest / Butt / Belly / Body**: shape sliders. Chest: size (up to 2.2; the **Larger**
+- **Chest / Butt / Belly / Body**: shape sliders. Chest: size (0.3 to 2.2; the **Larger**
   toggle allows more), softness, lift, depth, roundness, fullness, spread, spacing, height.
   Belly: size, softness, apron, crease, navel, sag, width, height, fold height, roll and
   roll height. Butt: size, upper, lift. Hips, thighs, waist. Sliders can be typed beyond

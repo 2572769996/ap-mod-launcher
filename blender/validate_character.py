@@ -120,6 +120,30 @@ try:
         print(f"AP chest Larger sizes: {moved} vertices")
         scene.ap_chest_large = False
         reset()
+        smallest = mod.LIMITS["chest_size"][0]  # below 0.6 the 0.6 shape shrinks as a whole
+        scene.ap_chest_size = mod.CHEST_MIN
+        mod.recompute()
+        before = snapshot()
+        scene.ap_chest_size = smallest
+        mod.recompute()
+        after = snapshot()
+        moved = sum(
+            int((np.linalg.norm(after[name] - points, axis=1) > 1e-6).sum())
+            for name, points in before.items()
+        )
+        escaped = sum(
+            int((np.linalg.norm(after[obj.name] - before[obj.name], axis=1) > 1e-6).sum())
+            for obj in mod.shaped_meshes()
+            if "_cloth_" not in obj.get("ap_part", "")
+        )
+        finite = all(np.isfinite(points).all() for points in after.values())
+        if abs(scene.ap_chest_size - smallest) > 1e-6 or moved < 10 or escaped or not finite:
+            failures.append(
+                f"chest size {smallest}: size {scene.ap_chest_size}, {moved} vertices moved, "
+                f"{escaped} outside the outfit, finite {finite}"
+            )
+        print(f"AP chest size {smallest}: {moved} vertices")
+        reset()
 
     motion_dir = os.path.join(os.path.dirname(bpy.data.filepath), "motions")
     count = mod.load_motions(motion_dir) if os.path.isdir(motion_dir) else 0
