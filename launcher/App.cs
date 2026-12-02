@@ -1,6 +1,8 @@
 // AP Mod Launcher: picks the edits (model mods) and the English translation, patches them into
 // the game files before the game starts (src/ap_modding/launcher_api.py does the work), starts
-// the game normally and opens characters in the editor. Nothing is loaded into the game.
+// the game normally and opens characters in the editor. The one thing ever loaded into the game
+// is the Azur EN Patch by kowa-lski, when the player chooses it as the English translation
+// (src/ap_modding/english_dll.py).
 //
 // The window design (MainWindow.xaml) is adapted from the Azur Promilia English patch launcher
 // by kowa-lski (GNU AGPLv3); this folder is under the same licence (LICENSE).
@@ -92,6 +94,8 @@ namespace ApModding.Launcher {
         public bool Warned, Chosen;          // Chosen: Edits/English/Remove below are the player's
         public string[] Edits = new string[0];
         public bool English = true;
+        public string EnglishSource = "files";   // "files": this launcher's translation; "dll": the Azur EN Patch
+        public bool PatchWarned;             // the Azur EN Patch's warning was answered with Yes
         public string[] Remove = new string[0];
         public bool Overlay;                 // performance overlay over the game window
     }
@@ -212,6 +216,10 @@ namespace ApModding.Launcher {
         string[] backgrounds = new string[0];
         string shownBackground;
         bool ready, busy, running, syncing, tilesBuilt, englishAvailable, gameOk;
+        bool patchAvailable, patchChecked, checkingPatch;   // the Azur EN Patch (english_dll.py)
+        string englishNote = "", patchNote = "", patchFolder = "", patchMessage = "";
+        string englishStatus = "";   // what became of the Azur EN Patch at the last start
+        Dictionary<string, object> lastResult;   // the answer of the last Run
         bool watching, seen;      // started from here: put the originals back when the game closes
         bool closeNow;            // closing after the originals were put back
         PerformanceOverlay overlay;   // shown over the game while it runs (Overlay setting)
@@ -281,6 +289,23 @@ namespace ApModding.Launcher {
                 Toggle(name).Checked += (s, e) => UpdateState();
                 Toggle(name).Unchecked += (s, e) => UpdateState();
             }
+            var englishFiles = Element<RadioButton>("EnglishFiles");
+            englishFiles.Checked += (s, e) => UpdateState();
+            Element<RadioButton>("EnglishDll").Checked += async (s, e) => {
+                if (syncing) return;
+                if (!settings.PatchWarned) {   // asked once; after a Yes the choice is the player's
+                    if (MessageBox.Show(Window, PatchWarning, "Azur EN Patch", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) {
+                        syncing = true; englishFiles.IsChecked = true; syncing = false;
+                        UpdateState();
+                        return;
+                    }
+                    settings.PatchWarned = true;
+                }
+                UpdateState();
+                await CheckPatch(false);
+            };
+            Element<Button>("PatchUpdate").Click += async (s, e) => await CheckPatch(true);
+            Element<Button>("PatchFolder").Click += (s, e) => OpenFolder(patchFolder);
             Element<ComboBox>("CharacterChoice").SelectionChanged += (s, e) => {
                 var item = Element<ComboBox>("CharacterChoice").SelectedItem as ComboBoxItem;
                 if (item == null) return;
@@ -336,6 +361,7 @@ namespace ApModding.Launcher {
                 if (!gameOk) { Message("GAME FOLDER NEEDED", "Open Settings and choose the folder with AzurPromiliaJP.exe."); Dot("#F0A79F"); return; }
                 var state = await Backend.Run(new List<string> { "state" }, null);
                 Fill(state, true);
+                if (Toggle("EnglishToggle").IsChecked == true && Element<RadioButton>("EnglishDll").IsChecked == true) { var check = CheckPatch(false); }   // in the background
                 if (installed != null) {
                     if (Backend.GameRunning()) { watching = true; seen = true; startedAt = DateTime.Now; }
                     else {
@@ -395,9 +421,10 @@ namespace ApModding.Launcher {
             Text("GameLabel", Backend.Text(state, "game"));
             installed = state.ContainsKey("installed") ? state["installed"] as Dictionary<string, object> : null;
             englishAvailable = Backend.Text(state, "english") == "True";
-            Toggle("EnglishToggle").IsEnabled = englishAvailable;
-            Text("EnglishNote", Backend.Text(state, "english_note"));
-            Element<ToggleButton>("EnglishToggle").ToolTip = Backend.Text(state, "credits");
+            englishNote = Backend.Text(state, "english_note");
+            Element<RadioButton>("EnglishFiles").IsEnabled = englishAvailable;
+            Element<RadioButton>("EnglishFiles").ToolTip = Backend.Text(state, "credits");
+            FillPatch(state);
             var current = Selection();
             if (first) {
                 if (!settings.Chosen && current != null) {   // the first time: what is installed now
@@ -408,6 +435,8 @@ namespace ApModding.Launcher {
                 ticked = new HashSet<string>(settings.Edits);
                 syncing = true;
                 Toggle("EnglishToggle").IsChecked = settings.English;
+                // the Azur EN Patch only once its warning was answered with Yes
+                Element<RadioButton>(settings.EnglishSource == "dll" && settings.PatchWarned ? "EnglishDll" : "EnglishFiles").IsChecked = true;
                 Toggle("RemoveSkirts").IsChecked = settings.Remove.Contains("skirt");
                 Toggle("RemoveTails").IsChecked = settings.Remove.Contains("tail");
                 Toggle("Transparency").IsChecked = !settings.Remove.Contains("fade");
@@ -422,6 +451,47 @@ namespace ApModding.Launcher {
             bool same = list.Count == edits.Count && list.Zip(edits, (a, b) => a.Name == b.Name && a.Summary == b.Summary && a.Source == b.Source && a.Modified == b.Modified).All(x => x);
             if (!same || first) BuildEditRows(list);
             UpdateState();
+        }
+
+        // The Azur EN Patch's part of a state: is a release on this PC, its credits and folder.
+        void FillPatch(Dictionary<string, object> state) {
+            var patch = state.ContainsKey("english_dll") ? state["english_dll"] as Dictionary<string, object> : null;
+            if (patch == null) return;
+            patchAvailable = Backend.Text(patch, "available") == "True";
+            patchNote = Backend.Text(patch, "note");
+            patchFolder = Backend.Text(patch, "folder");
+            Text("PatchCredits", Backend.Text(patch, "credits") + " Its releases are signed by kowa-lski and checked before they are used.");
+            Element<RadioButton>("EnglishDll").ToolTip = Backend.Text(patch, "credits") + "\n\nLoaded into the game when it starts from here (DLL injection, like XXMI mods); the game's anti-cheat (ACE) could detect it. Use at your own risk.";
+            Element<Button>("PatchFolder").IsEnabled = Directory.Exists(patchFolder);
+            Text("PatchStatus", patchMessage != "" ? patchMessage : patchAvailable ? "Release " + Backend.Text(patch, "release") + " is on this PC." : "Not on this PC yet.");
+        }
+
+        const string PatchWarning = "The Azur EN Patch by kowa-lski translates the game while it runs. When you press Start, this launcher starts the game and loads the patch's DLL into it (DLL injection, the way XXMI mods are loaded). The game files stay original.\n\nThe game's anti-cheat (ACE) could detect a DLL loaded into the game. Use it at your own risk.\n\nUse the Azur EN Patch?";
+
+        // Asks kowa-lski's signed release channel for a newer Azur EN Patch (english_dll.py
+        // downloads, checks and unpacks it): once per session in the background while the patch
+        // is chosen, and from Settings on request.
+        async Task CheckPatch(bool manual) {
+            if (preview || checkingPatch || (!manual && patchChecked)) return;
+            checkingPatch = true; patchChecked = true;
+            Element<Button>("PatchUpdate").IsEnabled = false;
+            Text("PatchStatus", "Checking for a newer release…");
+            UpdateState();
+            try {
+                var result = await Backend.Run(new List<string> { "english-update" }, null);
+                var update = result.ContainsKey("english_dll_update") ? result["english_dll_update"] as Dictionary<string, object> : null;
+                string release = Backend.Text(update, "release");
+                patchMessage = Backend.Text(update, "updated") == "True" ? "Release " + release + " downloaded and checked." : "Release " + release + " is the newest.";
+                FillPatch(result);
+            } catch (Exception error) {
+                Backend.Log("english-update: " + error.Message);
+                patchMessage = "Could not check for an update: " + error.Message;
+                Text("PatchStatus", patchMessage);
+            } finally {
+                checkingPatch = false;
+                Element<Button>("PatchUpdate").IsEnabled = true;
+                UpdateState();
+            }
         }
 
         void BuildEditRows(List<Edit> list) {
@@ -496,9 +566,11 @@ namespace ApModding.Launcher {
             if (Toggle("RemoveSkirts").IsChecked == true) remove.Add("skirt");
             if (Toggle("RemoveTails").IsChecked == true) remove.Add("tail");
             if (Toggle("Transparency").IsChecked != true) remove.Add("fade");
+            bool english = Toggle("EnglishToggle").IsChecked == true, patch = Element<RadioButton>("EnglishDll").IsChecked == true;
             return new Dictionary<string, object> {
                 { "mods", edits.Where(e => ticked.Contains(e.Name)).Select(e => e.Name).ToList() },
-                { "english", englishAvailable && Toggle("EnglishToggle").IsChecked == true },
+                { "english", english && !patch && englishAvailable },
+                { "english_dll", english && patch },
                 { "remove", remove }
             };
         }
@@ -518,15 +590,21 @@ namespace ApModding.Launcher {
                 var want = Wanted();
                 settings.Edits = ((List<string>)want["mods"]).ToArray();
                 settings.English = Toggle("EnglishToggle").IsChecked == true;
+                settings.EnglishSource = Element<RadioButton>("EnglishDll").IsChecked == true ? "dll" : "files";
                 settings.Remove = ((List<string>)want["remove"]).ToArray();
                 Save();
             }
+            bool englishOn = Toggle("EnglishToggle").IsChecked == true, patchChosen = Element<RadioButton>("EnglishDll").IsChecked == true;
+            Element<FrameworkElement>("EnglishChoice").Visibility = englishOn ? Visibility.Visible : Visibility.Collapsed;
+            Text("EnglishNote", patchChosen
+                ? (patchAvailable ? patchNote : checkingPatch ? "Getting the Azur EN Patch from kowa-lski's GitLab…" : "Not on this PC yet: Settings > Azur EN Patch > Check for update.")
+                : (englishAvailable ? "This launcher's community translation, patched into the game files while you play." : englishNote));
             if (busy || !ready) return;
             Element<Button>("PrimaryButton").IsEnabled = !running && gameOk;
             Element<Button>("EditButton").IsEnabled = gameOk;
             Text("PrimaryText", running ? "Running" : "Start");
             Element<Button>("RestoreButton").IsEnabled = !running && installed != null;
-            if (running && watching) { Message("GAME RUNNING", "Your edits are active. Keep this window open: the original files go back when the game closes."); Dot("#A9D6C2"); }
+            if (running && watching) { Message("GAME RUNNING", englishStatus + "Your edits are active. Keep this window open: the original files go back when the game closes."); Dot("#A9D6C2"); }
             else if (running) { Message("GAME RUNNING", "Started outside this launcher, so without your edits."); Dot("#D6C49C"); }
             else if (!gameOk) { Message("GAME FOLDER NEEDED", "Open Settings and choose the folder with AzurPromiliaJP.exe."); Dot("#F0A79F"); }
             else if (!String.IsNullOrEmpty(problem)) { Message("SOMETHING WENT WRONG", problem + "   Details: Settings > Launcher log."); Dot("#F0A79F"); }
@@ -547,13 +625,18 @@ namespace ApModding.Launcher {
             var args = new List<string> { "apply" };
             var mods = (List<string>)want["mods"];
             if (mods.Count > 0) { args.Add("--mods"); args.AddRange(mods); }
-            if ((bool)want["english"]) args.Add("--english");
+            if ((bool)want["english_dll"]) args.Add("--english-dll");
+            else if ((bool)want["english"]) args.Add("--english");
             var remove = (List<string>)want["remove"];
             if (remove.Count > 0) { args.Add("--remove"); args.AddRange(remove); }
             if (start) args.Add("--launch");
+            englishStatus = "";
             if (await Run("STARTING", args, "GAME STARTED") && start) {
                 watching = true; seen = false; goneTicks = 0; startedAt = DateTime.Now;
-                Message("GAME STARTED", "Your edits are active. Keep this window open: the original files go back when the game closes.");
+                var loaded = lastResult != null && lastResult.ContainsKey("english_dll_result") ? lastResult["english_dll_result"] as Dictionary<string, object> : null;
+                if (loaded != null) englishStatus = Backend.Text(loaded, "message") + "   ";
+                Message("GAME STARTED", englishStatus + "Your edits are active. Keep this window open: the original files go back when the game closes.");
+                if (loaded != null && Backend.Text(loaded, "ok") != "True") Dot("#D6C49C");
             }
         }
 
@@ -569,6 +652,7 @@ namespace ApModding.Launcher {
             busy = true; Busy(true); Message(title, "Please wait a moment…"); Dot("#D6C49C");
             try {
                 var result = await Backend.Run(args, line => Window.Dispatcher.BeginInvoke(new Action(() => Message(title, line))));
+                lastResult = result;
                 busy = false; Busy(false);
                 if (result.ContainsKey("installed")) Fill(result, false);
                 else await Refresh(false);
@@ -619,7 +703,7 @@ namespace ApModding.Launcher {
             Message("GAME CLOSED", "Putting back the original game files…");
             try {
                 Fill(await Backend.Run(new List<string> { "restore" }, null), false);
-                watching = false;
+                watching = false; englishStatus = "";
                 Message("GAME CLOSED", "The original game files are back. Press Start to play again.");
             } catch (Exception error) {
                 Backend.Log("restore after the game: " + error.Message);

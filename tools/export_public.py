@@ -53,6 +53,7 @@ INCLUDE = (
     "english/strings.*.jsonl",
     "english/ui_text.json",
     "tests/*.py",
+    "tests/data/*.json",  # public data only (a signed Azur EN Patch release manifest)
 )
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 EMAIL_ALLOWED = ("@users.noreply.github.com", "noreply@anthropic.com")

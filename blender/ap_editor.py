@@ -186,7 +186,7 @@ class AP_PT_editor_shape(EditorPanel, bpy.types.Panel):
                 col.label(text="Chest shaping is unavailable for this outfit", icon="INFO")
                 continue
             for key, spec in tools.SLIDERS.items():
-                if spec[4] == group:
+                if spec[4] == group and tools.slider_shown(key, capabilities):
                     tools.draw_slider(col, scene, key)
         self.layout.operator("ap.reset_sliders", text="Reset body", icon="LOOP_BACK")
 
@@ -199,7 +199,8 @@ class AP_PT_editor_clothes(EditorPanel, bpy.types.Panel):
         capabilities = tools.model_capabilities()
         col = self.layout.column(align=True)
         if capabilities["skirt"]:
-            col.prop(scene, "ap_skirt_length", text="Skirt length", slider=True)
+            if capabilities["skirt_length"]:
+                col.prop(scene, "ap_skirt_length", text="Skirt length", slider=True)
             col.prop(scene, "ap_remove_skirt", text="Remove skirt in the game")
             col.prop(scene, "ap_hide_skirt", text="Hide skirt here (to watch the body)")
         else:
@@ -284,8 +285,7 @@ class AP_PT_editor_parts(EditorPanel, bpy.types.Panel):
 
     def draw(self, context):
         self.layout.label(text="Untick a part to remove it in the game")
-        for obj in sorted(tools.game_meshes(), key=lambda o: o.name):
-            self.layout.prop(obj, "ap_keep", text=obj["ap_mesh_name"])
+        tools.draw_parts(self.layout)
 
 
 CLASSES = (

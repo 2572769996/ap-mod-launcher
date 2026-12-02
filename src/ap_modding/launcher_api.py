@@ -4,15 +4,19 @@ Each command prints `LOG <text>` lines while it works and ends with one `RESULT 
 line (or `FAIL <message>` and exit code 1), so any front end can drive it:
 
   python -m ap_modding.launcher_api state
-  python -m ap_modding.launcher_api apply [--mods A B] [--english] [--remove skirt tail] [--launch]
+  python -m ap_modding.launcher_api apply [--mods A B] [--english | --english-dll]
+                                         [--remove skirt tail fade] [--launch]
   python -m ap_modding.launcher_api restore
   python -m ap_modding.launcher_api launch
   python -m ap_modding.launcher_api art        # backgrounds from the game's character art
   python -m ap_modding.launcher_api characters # characters that can be edited
   python -m ap_modding.launcher_api edit --id 108001 --skin 04_cloth_014 [--file X.blend]
+  python -m ap_modding.launcher_api english-update   # newest Azur EN Patch release
 
-Everything happens before the game starts: files are patched (with backup) and the game is
-started normally. Nothing is loaded into the game.
+Edits and the launcher's own English translation are patched into the game files (with
+backup) before the game starts, and the game is started normally. The other English choice,
+the Azur EN Patch by kowa-lski (--english-dll, english_dll.py), is the one thing loaded into
+the game: its DLL, right after the game starts from here.
 """
 
 from __future__ import annotations
@@ -70,6 +74,7 @@ def mod_info(mod_dir: Path, characters: dict[str, tuple[str, str]]) -> dict:
         bits.append(f"skirt {mod['skirt_length']:.2f}")
     removed = [e["mesh"].replace("mesh_", "") for e in edits if e.get("action") == "remove"]
     removed += [k for k in ("skirt", "tail") if mod.get(f"remove_{k}")]
+    removed += [p for e in edits if e.get("action") == "remove_pieces" for p in e.get("labels", [])]
     if removed:
         bits.append("no " + ", ".join(sorted(set(removed))))
     info["summary"] = ", ".join(bits) or "no changes"
@@ -101,7 +106,7 @@ def library_outfits(root: Path = Path("workspace/characters")) -> dict[str, tupl
 
 
 def state(install) -> dict:
-    from ap_modding import english, installer, selection
+    from ap_modding import english, english_dll, installer, selection
     from ap_modding.version import VERSION
 
     outfits = library_outfits()
@@ -125,6 +130,7 @@ def state(install) -> dict:
         "english_source": translation.source,
         "english_note": translation.reason,
         "credits": english.credits(translation.path) if translation.path else "",
+        "english_dll": english_dll.status(),
         "running": installer.game_running(),
         "backgrounds": str((REPO / ART_DIR).resolve()),
         "setup_needed": not catalog_ready(install) or _unbuilt_characters(),
@@ -305,11 +311,23 @@ def _staged_selection(staging: Path, sources: list[Path]) -> dict | None:
 
 def apply(install, want: dict, launch_after: bool, log=print) -> dict:
     """Install exactly the wanted selection (mods, English, removals), built from the
-    original files; nothing selected restores the originals."""
+    original files; nothing selected restores the originals. want["english_dll"]: the Azur
+    EN Patch instead of the file translation, loaded into the game once it started."""
     from ap_modding import installer, selection
 
     if installer.game_running():
         raise RuntimeError("Close the game first.")
+    patch = None  # (release, folder) of the Azur EN Patch to load
+    loaded = None  # what became of it, for the window
+    if want.get("english_dll"):
+        from ap_modding import english_dll
+
+        want = {**want, "english": False}
+        try:
+            patch = english_dll.current()
+        except english_dll.ReleaseError as exc:
+            loaded = {"ok": False, "message": f"English (Azur EN Patch) skipped: {exc}"}
+            log(loaded["message"])
     if not catalog_ready(install):  # the game was updated since the last start
         log("The game was updated: catching up first ...")
         setup(install, log)
@@ -371,7 +389,33 @@ def apply(install, want: dict, launch_after: bool, log=print) -> dict:
         log("Nothing selected: the game files are original.")
     if launch_after:
         launch(install, log)
-    return state(install)
+        if patch is not None:
+            loaded = _load_english_dll(install, *patch, log)
+    elif patch is not None:
+        log("The Azur EN Patch is loaded when the game starts from the launcher.")
+    result = state(install)
+    if loaded is not None:
+        result["english_dll_result"] = loaded
+    return result
+
+
+def _load_english_dll(install, release, folder: Path, log=print) -> dict:
+    """Load the Azur EN Patch into the game that was just started. The game runs either way
+    and its patched files must still go back when it closes, so nothing here may fail the
+    start: every problem becomes the result's message."""
+    from ap_modding import english_dll
+    from ap_modding.installer import GAME_EXE
+
+    try:
+        loaded = english_dll.attach(install.root / GAME_EXE, folder, log)
+    except Exception as exc:  # a bug must not cost the restore after the game
+        import traceback
+
+        log(traceback.format_exc(limit=-6))
+        loaded = {"ok": False, "message": f"English patch not loaded: {exc}"}
+    loaded["release"] = release.version
+    log(loaded["message"])
+    return loaded
 
 
 def restore(install, log=print) -> dict:
@@ -635,10 +679,13 @@ def main(argv=None) -> int:
             "edit",
             "setup",
             "check-game",
+            "english-update",
         ],
     )
     parser.add_argument("--mods", nargs="*", default=[])
-    parser.add_argument("--english", action="store_true")
+    english = parser.add_mutually_exclusive_group()
+    english.add_argument("--english", action="store_true")
+    english.add_argument("--english-dll", action="store_true")
     parser.add_argument("--remove", nargs="*", default=[], choices=["skirt", "tail", "fade"])
     parser.add_argument("--launch", action="store_true")
     parser.add_argument("--id", default="")
@@ -667,7 +714,12 @@ def main(argv=None) -> int:
         if args.command == "state":
             result = state(install)
         elif args.command == "apply":
-            want = {"mods": args.mods, "english": args.english, "remove": args.remove}
+            want = {
+                "mods": args.mods,
+                "english": args.english,
+                "english_dll": args.english_dll,
+                "remove": args.remove,
+            }
             result = apply(install, want, args.launch, log)
         elif args.command == "restore":
             result = restore(install, log)
@@ -677,6 +729,11 @@ def main(argv=None) -> int:
             result = characters(install, log)
         elif args.command == "setup":
             result = setup(install, log)
+        elif args.command == "english-update":
+            from ap_modding import english_dll
+
+            checked = english_dll.update(log=log)
+            result = {**state(install), "english_dll_update": checked}
         elif args.command == "edit":
             result = edit(install, args.id, args.skin, args.file, log)
         else:

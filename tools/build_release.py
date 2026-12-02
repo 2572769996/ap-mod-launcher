@@ -6,8 +6,8 @@ player's own game on first use).
 
 Contents: AP Mod Launcher.exe (+ launcher/), a standalone Python 3.13 with the project's
 dependencies (python/), the mod tools (src/), the editor scripts and a portable Blender
-(blender/), the community English translation (english/), the character names
-(workspace/), README.txt and the licences.
+(blender/), the community English translation (english/), the Azur EN Patch by kowa-lski as
+published (english-dll/), the character names (workspace/), README.txt and the licences.
 """
 
 from __future__ import annotations
@@ -112,6 +112,45 @@ def copy_blender(source: Path, out: Path) -> None:
     (out / "portable").mkdir(exist_ok=True)  # Blender keeps its settings here, not in AppData
 
 
+def bundle_english_dll(out: Path, cache: Path) -> None:
+    """kowa-lski's newest signed Azur EN Patch release exactly as published (the package zip
+    and its signed manifest) with a notice, checked and unpacked once the way the launcher
+    does it. Without a connection the release an earlier build cached is used."""
+    import tempfile
+
+    sys.path.insert(0, str(REPO / "src"))
+    from ap_modding import english_dll
+
+    cache.mkdir(parents=True, exist_ok=True)
+    cached = cache / english_dll.SIGNED_NAME
+    try:
+        signed = english_dll.download(english_dll.CHANNEL, english_dll.MAX_METADATA).decode()
+        info = english_dll.read_release(signed, allow_expired=False)
+    except english_dll.ReleaseError as exc:
+        if not cached.is_file():
+            raise
+        print(f"  {exc} Using the release cached by an earlier build.")
+        signed = cached.read_bytes().decode()
+        info = english_dll.read_release(signed, allow_expired=True)
+    package = cache / f"{info['sha256']}.zip"
+    if not package.is_file() or _sha256(package) != info["sha256"]:
+        package.write_bytes(english_dll.download(info["download_url"], info["size"]))
+    cached.write_bytes(signed.encode())
+    out.mkdir()
+    shutil.copy2(package, out / english_dll.PACKAGE_NAME)
+    (out / english_dll.SIGNED_NAME).write_bytes(signed.encode())
+    notice = (REPO / "tools" / "release" / "AZUR-EN-PATCH.txt").read_text(encoding="utf-8")
+    (out / "NOTICE.txt").write_text(
+        notice.replace("{release}", str(info["release_version"])), encoding="utf-8"
+    )
+    release = english_dll.local_releases(out, None)
+    if [r.version for r in release] != [info["release_version"]]:
+        raise RuntimeError("the bundled Azur EN Patch release does not verify")
+    with tempfile.TemporaryDirectory() as scratch:
+        english_dll.prepare(release[0], Path(scratch))  # every file it loads, checked
+    print(f"  release {info['release_version']} (revision {info['revision'][:10]})")
+
+
 def _sha256(path: Path) -> str:
     value = hashlib.sha256()
     with path.open("rb") as handle:
@@ -154,6 +193,9 @@ def validate_release(root: Path, version: str) -> None:
         root / "english" / "strings.translatable.jsonl",
         root / "english" / "ui_text.json",
         root / "english" / "startup_text.json",
+        root / "english-dll" / "azur-en-patch-standalone.zip",
+        root / "english-dll" / "release-stable.json",
+        root / "english-dll" / "NOTICE.txt",
         root / "Update existing install.bat",
         root / "tools" / "update_install.py",
     )
@@ -222,6 +264,8 @@ def build(version: str, blender: Path, dist: Path = REPO / "dist") -> Path:
     # next to the program, not in the workspace (people copy their old workspace into a
     # new version); without the dot files (caches written on this PC) and game files
     shutil.copytree(REPO / "english", root / "english", ignore=shutil.ignore_patterns(".*", "*.r"))
+    print("english patch (Azur EN Patch by kowa-lski)")
+    bundle_english_dll(root / "english-dll", dist / "cache" / "english-dll")
 
     print("workspace (no game files)")
     ws = root / "workspace"

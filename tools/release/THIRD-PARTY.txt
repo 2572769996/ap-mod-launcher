@@ -10,7 +10,8 @@ Launcher window (launcher\MainWindow.xaml, AP Mod Launcher.exe)
   GNU Affero General Public License v3, see launcher\LICENSE. The launcher's complete
   source is in the launcher folder (App.cs, Overlay.cs, MainWindow.xaml, app.manifest,
   build.ps1) and at https://github.com/ph1-st/ap-mod-launcher.
-  Only the window design is shared; this package does not load anything into the game.
+  Only the window design is shared. The launcher loads nothing into the game except the
+  Azur EN Patch below, and only when the player chooses it.
 
 Blender (blender\app)
   GNU General Public License v3 or later, see blender\app\Blender 5.3\license.
@@ -31,6 +32,17 @@ English translation (english)
   phist_ (ph1st): translations, the start-up messages and the GTHud HUD translation tool
   (MIT).
   Curated combination of their published work; all credit goes to them.
+
+Azur EN Patch (english-dll)
+  English translation patch by kowa-lski, https://gitlab.com/kowa-lski/azur-en-patch.
+  GNU Affero General Public License v3. Included unmodified as published: the signed
+  release package (english-dll\azur-en-patch-standalone.zip, with LICENSE and the
+  complete source in azur-en-patch-source.zip) and its signed manifest
+  (english-dll\release-stable.json); see english-dll\NOTICE.txt. The package contains
+  3dmloader.dll from XXMI-Libs-Package v1.3.3 by SpectrumQT, built on 3Dmigoto
+  (https://github.com/SpectrumQT/XXMI-Libs-Package), GNU General Public License v3;
+  provenance and licence in vendor\3dmloader inside the package. Loaded into the game
+  only when the player chooses it as the English translation.
 
 Game content
   No game files are included: character models, artwork and catalogs are built on your

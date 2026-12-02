@@ -56,16 +56,31 @@ Fine-tune single characters afterwards in Blender and use **Export mod** again.
 In Blender, install `blender\ap_mod_tools.py` (Preferences > Add-ons > Install
 from Disk), open the .blend, press N and use the **AP Mod** tab:
 
-- **Chest / Butt / Belly / Body**: shape sliders. Chest: size (0.3 to 2.2; the **Larger**
-  toggle allows more), softness, lift, depth, roundness, fullness, spread, spacing, height.
+- **Chest / Butt / Belly / Body**: shape sliders. Chest: size (0 = flat to 2.2; the
+  **Larger** toggle allows more; below the game's size the breast flattens towards the
+  chest wall under it, measured straight out of the upright chest from what lies on the
+  body, and clothes keep their distance above the skin), softness, lift, depth, roundness,
+  fullness, spread, spacing, height.
   Belly: size, softness, apron, crease, navel, sag, width, height, fold height, roll and
-  roll height. Butt: size, upper, lift. Hips, thighs, waist. Sliders can be typed beyond
-  their drag range (`LIMITS` in `ap_mod_tools.py`). Skin, clothes and accessories lying on
-  each other move together, and accessories (belts, ropes, bags) ride on the surface they
-  lie on; `blender/validate_character.py` checks every slider on a character.
-- **Clothes**: skirt length (the game's skirt physics bones are shortened or
-  lengthened with it), **Hide skirt** (Blender only, to watch the body move) and
-  **Remove skirt / tail in game** (also when they are part of the outfit mesh).
+  roll height. Butt: size, upper, lift. Hips, thighs (each thigh is the skin its own leg
+  carries, so touching thighs never mix), waist. Sliders can be typed beyond their drag
+  range (`LIMITS` in `ap_mod_tools.py`). Skin, clothes and accessories lying on each other
+  move together, and accessories (belts, ropes, bags) ride on the surface they lie on.
+  Hair, ears and tails are never reshaped, loose cloth follows the body under it, small
+  ornaments (bells, bows, talismans) move as one, and hanging pieces are pushed out of the
+  grown body. `blender/validate_character.py` checks every slider on a character.
+- **Clothes**: skirt length (0.1 to 2; each skirt chain keeps its length above the
+  skirt's top edge and the game's skirt physics bones are scaled by the same per-bone
+  factors, `skirt_factors` in mod.json; a bell hanging on a skirt chain keeps its place),
+  **Hide skirt** (Blender only, to watch the body move) and **Remove skirt / tail in game**
+  (also when they are part of the outfit mesh). Sliders that cannot change the opened
+  outfit are left out (`slider_shown`): skirt length without skirt chains of more than one
+  bone, the belly roll on a belly with no front to crease.
+- **Accessories**: every mesh of the outfit (untick to remove it), and under meshes that
+  hold several separate pieces (Luruka's ears in her cloak's mesh) each piece on its own.
+  A removed piece is hidden in Blender and removed in the game by the mod builder
+  (`remove_pieces` in mod.json: every triangle of a vertex hanging at least 30% on the
+  piece's bones).
 - **Jiggle zones**: bust, butt, belly and thighs. The jiggle is anchored to the bones
   that already carry the flesh (for example the leg's twist and adjust bones; the
   breast bones for the bust, which then jiggles on top of the game's own chest
@@ -107,7 +122,9 @@ powershell -ExecutionPolicy Bypass -File launcher\build.ps1   # -> AP Mod Launch
 
 - **Your edits**: switch on the edits (model mods) to load; one per outfit. The pencil
   reopens an edit in the editor.
-- **English translation**, **Remove skirts / tails on every edit**.
+- **English translation**, with two choices: **Launcher translation** (the community
+  translation in `english\`, patched into the game files) or **Azur EN Patch by
+  kowa-lski** (loaded into the game, see below). **Remove skirts / tails on every edit**.
 - **Start** (or **Apply & Start** when the choice changed) patches the game files
   (with backup) and starts the game normally. Settings has **Restore original game
   files**, the folders, the log and the background picker.
@@ -121,8 +138,35 @@ The backgrounds are the characters' art from your own game files
 (`workspace\launcher\backgrounds`, saved by `python -m ap_modding.launcher_api art`).
 The window's design is adapted from kowa-lski's English patch launcher
 (<https://gitlab.com/kowa-lski/azur-en-patch>, GNU AGPLv3); the `launcher` folder is
-under that licence, the rest of the project stays MIT. Only the window was reused:
-that patch loads a DLL into the game, which this project does not do.
+under that licence, the rest of the project stays MIT.
+
+**Azur EN Patch** (`src/ap_modding/english_dll.py`): kowa-lski's English patch is one DLL
+that hooks the game's text functions while the game runs, so the game files stay original.
+It is all kowa-lski's work (GNU AGPLv3); the launcher only starts it, the way their own
+launcher does:
+
+- The release build bundles their newest signed release unmodified in `english-dll\`
+  (`azur-en-patch-standalone.zip` with its licence and complete source, the signed
+  `release-stable.json` and a notice). Settings > Azur EN Patch > **Check for update**
+  (and a check in the background when the patch is chosen) gets newer releases from their
+  signed channel into `workspace\english-dll\downloads`.
+- Every release is checked like their launcher checks it (`launcher/ReleaseSecurity.cs`,
+  `Updater.cs` in their repository): RSA-4096 PKCS#1 v1.5 signature over
+  `AzurEnPatch/release/v2\n` + payload with their key pinned in
+  `src/ap_modding/data/english_dll_trust.json`, the payload's fields and dates (a release
+  from the channel must not have expired, nor be older than the newest one seen), the
+  package's SHA-256, its package list, the DLL against the signed hash and 3dmloader.dll
+  against the hash their scripts pin.
+- `apply --english-dll --launch` installs the edits without the file translation, starts
+  the game, finds its process by the exe's full path, unpacks the newest release into
+  `workspace\english-dll\<sha>` and calls `Inject(pid, dll, 15)` of their bundled
+  3dmloader.dll (XXMI's direct mode). The patch then writes
+  `azur-en-patch-status-<pid>.json` beside the DLL (ready, or an error code such as
+  `UnsupportedClient`), which the launcher shows, and its log to `azur-en-patch.log` in the
+  game folder. A problem with the patch never fails the start: the game runs in Japanese
+  and its patched files still go back when it closes.
+- The game's anti-cheat (ACE) could detect an injected DLL; the launcher asks once before
+  the patch is first chosen. F9 switches English/Japanese in the game.
 
 **Start** patches the game files and starts the game; when the game closes, the launcher
 puts the original files back (and does so at its next start if it was closed while the game
@@ -257,9 +301,12 @@ src/ap_modding/
   patchset.py       combine changes from several sources into one install
   english.py        optional English layer: game text, menu labels, start-up messages
                     (data in english\, rebuilt by tools\update_english.py)
+  english_dll.py    the other English choice: kowa-lski's Azur EN Patch (signed releases,
+                    loaded into the game after it starts)
   selection.py      build any combination of mods + English
   installer.py      install with backup, status, restore, launch
-  launcher.py       the AP Mod Launcher window
+  launcher_api.py   back end of the launcher window (launcher\App.cs)
+  launcher.py       the simple Tk launcher
   cli.py            `apmod` commands
 blender/
   open_character.py headless .glb -> ready-to-edit .blend

@@ -285,6 +285,105 @@ def test_apply_skirt_length_moves_the_rest_chain_without_touching_mesh_binds() -
     assert builder.report.notes == ["skirt length x0.50: 2 skirt bones moved"]
 
 
+def _skirt_bone(name, parent, y):
+    return {
+        "boneName": name,
+        "boneHash": crc_signed(name),
+        "parentHash": crc_signed(parent),
+        "localPosition": {"x": 0.0, "y": y, "z": 0.0},
+        "localEulerAngles": {"x": 0.0, "y": 0.0, "z": 0.0},
+        "localScale": {"x": 1.0, "y": 1.0, "z": 1.0},
+    }
+
+
+def test_apply_skirt_length_uses_the_editors_factors_for_bones_and_physics() -> None:
+    """A chain is scaled from where the skirt begins: the editor's per-bone factors."""
+    bones = [
+        _skirt_bone("Hips", "", 0.0),
+        _skirt_bone("LeftClothSkirtA01", "Hips", 1.0),
+        _skirt_bone("LeftClothSkirtA02", "LeftClothSkirtA01", 1.0),
+        _skirt_bone("LeftClothSkirtA03", "LeftClothSkirtA02", 1.0),
+    ]
+    part_path = "Assets/ResourcesAssets/Character/Part/ast_1_04_cloth_014_lod0.asset"
+    builder = ModBuilder.__new__(ModBuilder)
+    builder.mod = {
+        "parts": [part_path],
+        "skirt_factors": {"LeftClothSkirtA02": 0.82, "LeftClothSkirtA03": 0.4},
+    }
+    builder.report = SimpleNamespace(notes=[])
+    builder.part_object = lambda path: object() if path == part_path else {}[path]
+    builder.tree = lambda obj: {"meshDatas": [{"bones": bones}]}
+    calls = []
+    builder.scale_cloth_chains = lambda *args: calls.append(args)
+
+    builder.apply_skirt_length(0.4)
+
+    by_name = {entry["boneName"]: entry["localPosition"]["y"] for entry in bones}
+    assert by_name == {
+        "Hips": 0.0,
+        "LeftClothSkirtA01": 1.0,
+        "LeftClothSkirtA02": 0.82,
+        "LeftClothSkirtA03": 0.4,
+    }
+    factor = calls[0][1]  # the cloth physics' rest data is scaled by the same factors
+    assert factor == {crc_signed("LeftClothSkirtA02"): 0.82, crc_signed("LeftClothSkirtA03"): 0.4}
+
+
+def test_validate_takes_short_skirts_and_rejects_lengths_and_factors_out_of_range() -> None:
+    builder = ModBuilder.__new__(ModBuilder)
+    part = "Assets/ResourcesAssets/Character/Part/ast_1_04_cloth_014_lod0.asset"
+    builder.mod = {"parts": [part], "edits": [], "skirt_length": 0.1}
+    builder.validate()
+    builder.mod["skirt_length"] = 0.05
+    with pytest.raises(ValueError, match="skirt_length"):
+        builder.validate()
+    builder.mod.update(skirt_length=0.5, skirt_factors={"LeftClothSkirtA02": 3.0})
+    with pytest.raises(ValueError, match="skirt_factors"):
+        builder.validate()
+
+
+def test_remove_bone_triangles_collapses_only_the_listed_pieces() -> None:
+    """A cloak's triangles go, the ears in the same mesh stay (remove_pieces)."""
+    import zlib
+
+    channels = [{"stream": 0, "offset": 0, "format": 0, "dimension": 3}]
+    channels += [{"stream": 0, "offset": 0, "format": 0, "dimension": 0}] * 11
+    channels += [
+        {"stream": 1, "offset": 0, "format": 0, "dimension": 4},
+        {"stream": 1, "offset": 16, "format": 10, "dimension": 4},
+    ]
+    vertex_data = {"m_VertexCount": 6, "m_Channels": channels}
+    layout = VertexLayout(vertex_data)
+    buf = bytearray(layout.total)
+    weights, indices = layout.view(buf, 12), layout.view(buf, 13)
+    weights[:] = 0.0
+    weights[:, 0] = 1.0
+    indices[:] = 0
+    indices[3:, 0] = 1  # vertices 0-2 on the cloak bone, 3-5 on the ear bone
+    vertex_data["m_DataSize"] = bytes(buf)
+    bones = [
+        _skirt_bone("Head", "", 0.0),
+        _skirt_bone("MidClothCloakE03", "Head", 0.0),
+        _skirt_bone("LeftHairEarA02", "Head", 0.0),
+    ]
+    paths = ["Head/MidClothCloakE03", "Head/LeftHairEarA02"]
+    tree = {
+        "m_VertexData": vertex_data,
+        "m_BoneNameHashes": [zlib.crc32(p.encode()) for p in paths],
+        "m_IndexFormat": 0,
+        "m_IndexBuffer": np.array([0, 1, 2, 3, 4, 5], dtype=np.uint16).tobytes(),
+        "m_SubMeshes": [{"topology": 0, "firstByte": 0, "indexCount": 6, "baseVertex": 0}],
+    }
+    builder = ModBuilder.__new__(ModBuilder)
+
+    count = builder.remove_bone_triangles(tree, bones, {"MidClothCloakE03"}.__contains__)
+
+    assert count == 1
+    left = np.frombuffer(tree["m_IndexBuffer"], dtype=np.uint16).reshape(-1, 3)
+    assert len(set(left[0].tolist())) == 1  # the cloak's triangle draws nothing
+    assert left[1].tolist() == [3, 4, 5]  # the ears' triangle stays
+
+
 def test_camera_fade_is_disabled_globally_without_disabling_collision() -> None:
     from ap_modding.modbuild import disable_camera_fade
 

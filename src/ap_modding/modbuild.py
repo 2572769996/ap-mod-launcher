@@ -7,14 +7,18 @@ Edits are relative to the original data, so a mod contains no game meshes:
             distance blending of the nearest lod0 vertices. Normals/tangents are rotated
             with the surface, bounds are recomputed.
 - "remove": the mesh keeps its data but every triangle collapses, so nothing is drawn.
+- "remove_pieces": pieces of a mesh (a cloak, ears): every triangle touching a vertex that
+            hangs at least 30% on the listed "bones" collapses, at every detail level.
 - "skin":   jiggle zones. Format 4 ("groups" in the npz): every zone side has one jiggle
             bone per carrying body bone (its child, same motion when nothing jiggles); a
             vertex hands the share z of its strongest carrier's weight to that bone's
             jiggle child, so without jiggle the game's own skinning is unchanged. Older
             mods ("bones" in the npz): the zone bone takes weight from all bones.
 - "skirt_length": skirt chains (bones named *Skirt* under another skirt bone) are scaled
-            from their first bone. Part-bone and cloth-physics rest positions change;
-            original bind poses stay fixed so skinning visibly follows the changed chain.
+            from where the skirt begins: "skirt_factors" (from the editor) holds, per moving
+            skirt bone, how much of its offset from its parent stays. Mods without it are
+            scaled from each chain's first bone. Part-bone and cloth-physics rest positions
+            change; original bind poses stay fixed so skinning visibly follows the chain.
 
 Physics (MagicaCloth2 BoneSpring, the system the game uses for the chest): every jiggle zone
 (bust, butt, belly, thighs) gets its own BoneSpring component, cloned from the outfit's chest
@@ -71,6 +75,7 @@ SPRING_FIELDS = {
 }
 PHYSICS_GROUPS = ("chest", "bust", "butt", "belly", "thighs")
 REMOVABLE = ("skirt", "tail")  # mod.json remove_skirt / remove_tail
+SKIRT_RANGE = (0.1, 2.0)  # mod.json skirt_length (and every skirt factor)
 CAMERA_PREFAB_ROOT = "Assets/ResourcesAssets/Program/Camera"
 CAMERA_FADE_FIELDS = frozenset(
     {
@@ -373,8 +378,11 @@ class ModBuilder:
             match = re.search(r"/ast_1_(\d+)_", part)
             if not match or match.group(1) not in SUPPORTED_BODY_TYPES:
                 raise ValueError(f"{part}: body type not supported; this mod cannot be built")
-        if not 0.3 <= float(self.mod.get("skirt_length", 1.0)) <= 2.0:
-            raise ValueError("skirt_length must be between 0.3 and 2.0")
+        if not SKIRT_RANGE[0] <= float(self.mod.get("skirt_length", 1.0)) <= SKIRT_RANGE[1]:
+            raise ValueError(f"skirt_length must be between {SKIRT_RANGE[0]} and {SKIRT_RANGE[1]}")
+        factors = self.mod.get("skirt_factors", {})
+        if not all(SKIRT_RANGE[0] - 1e-6 <= float(f) <= SKIRT_RANGE[1] for f in factors.values()):
+            raise ValueError("skirt_factors must be within the skirt length range")
 
     # -- fields from the creator's lod0 mesh
     def lod0_mesh(self, edit: dict) -> tuple[np.ndarray, dict]:
@@ -644,9 +652,7 @@ class ModBuilder:
         MagicaCloth2 list and in that list's preload range."""
         local = chest.tree()
         spring = (
-            local
-            if local.get("clothType") == BONE_SPRING
-            else self.game_spring_template().tree()
+            local if local.get("clothType") == BONE_SPRING else self.game_spring_template().tree()
         )
         comp = local_spring_template(local, spring)
         suffix = "AP" + zone.capitalize()
@@ -797,6 +803,12 @@ class ModBuilder:
                     if any(e["action"] == "remove" for e in mine):
                         self.apply_remove(tree)
                         note["removed"] = True
+                    for e in mine:
+                        if e["action"] == "remove_pieces":  # pieces of the mesh (a cloak, ears)
+                            gone = set(e["bones"])
+                            note["pieces removed"] = self.remove_bone_triangles(
+                                tree, md["bones"], gone.__contains__
+                            )
                     if (name, "shape") in lod0_fields:
                         lod0, delta = lod0_fields[(name, "shape")]
                         note["moved"] = self.apply_shape(tree, layout, buf, lod0, delta)
@@ -910,6 +922,12 @@ class ModBuilder:
         self.report.notes.append(f"{keyword}: {removed} triangles removed")
 
     def remove_triangles(self, tree, bones, keyword) -> int:
+        """Collapse the triangles on skirt (or tail) bones: see remove_bone_triangles."""
+        return self.remove_bone_triangles(tree, bones, lambda n: removable_bone(n, keyword))
+
+    def remove_bone_triangles(self, tree, bones, wanted) -> int:
+        """Collapse every triangle that touches a vertex hanging at least 30% on bones for
+        which wanted(bone name) is true; the rest of the mesh stays."""
         layout = VertexLayout(tree["m_VertexData"])
         if not (layout.has(WEIGHT) and layout.has(INDEX)):
             return 0
@@ -920,7 +938,7 @@ class ModBuilder:
             zlib.crc32(self.bone_path(bones, b["boneHash"]).encode()): b["boneName"] for b in bones
         }
         names = [path_name.get(int(h) & 0xFFFFFFFF, "") for h in tree["m_BoneNameHashes"]]
-        hit = np.array([removable_bone(n, keyword) for n in names] + [False])
+        hit = np.array([bool(n) and wanted(n) for n in names] + [False])
         share = (w * hit[np.clip(idx, 0, len(names))]).sum(axis=1)
         gone = share >= 0.3
         if not gone.any():
@@ -954,9 +972,17 @@ class ModBuilder:
         }
         return skirt, scaled
 
+    def skirt_factor(self, bone: dict, scale: float) -> float:
+        """How much of a moving skirt bone's offset from its parent stays: the editor's
+        factor (the chain is scaled from where the skirt begins), or `scale` for mods
+        without skirt_factors (scaled from the chain's first bone)."""
+        factors = self.mod.get("skirt_factors")
+        return float(factors.get(bone["boneName"], scale)) if factors else scale
+
     def apply_skirt_length(self, scale: float) -> None:
         old_world = new_world = None
         changed = set()
+        factor: dict[int, float] = {}  # bone hash -> the factor its offset was scaled by
         for part_path in self.mod["parts"]:
             stem = part_path.rsplit("_lod0.asset", 1)[0]
             for suffix in LOD_SUFFIXES:
@@ -973,9 +999,8 @@ class ModBuilder:
                     before = self.bone_world(bones)
                     for b in bones:
                         if b["boneHash"] in scaled:
-                            b["localPosition"] = {
-                                a: v * scale for a, v in b["localPosition"].items()
-                            }
+                            f = factor[b["boneHash"]] = self.skirt_factor(b, scale)
+                            b["localPosition"] = {a: v * f for a, v in b["localPosition"].items()}
                     world = self.bone_world(bones)
                     if "_cloth_" in part_path and old_world is None:
                         old_world, new_world, changed = before, world, scaled
@@ -987,11 +1012,12 @@ class ModBuilder:
             self.report.notes.append("skirt length: no skirt bones in this outfit")
             return
         outfit = next(p for p in self.mod["parts"] if "_cloth_" in p)
-        self.scale_cloth_chains(outfit, scale, old_world, new_world, changed)
+        self.scale_cloth_chains(outfit, factor, old_world, new_world, changed)
         self.report.notes.append(f"skirt length x{scale:.2f}: {len(changed)} skirt bones moved")
 
-    def scale_cloth_chains(self, outfit_part, scale, old_world, new_world, scaled) -> None:
-        """Rest data of the outfit's cloth physics for the moved skirt bones."""
+    def scale_cloth_chains(self, outfit_part, factor, old_world, new_world, scaled) -> None:
+        """Rest data of the outfit's cloth physics for the moved skirt bones (`factor`: bone
+        hash -> how much of its offset from its parent stays)."""
         part_name = re.search(r"ast_(1_\d+_cloth_\d+)_", outfit_part).group(1)
         list_path = f"Assets/ResourcesAssets/Character/MagicaCloth2/ast_{part_name}.asset"
         holder = next(
@@ -1009,7 +1035,7 @@ class ModBuilder:
             for k, h in enumerate(ct["useTranHashList"]):
                 if h in scaled:
                     lp = ct["useTranPosList"][k]
-                    ct["useTranPosList"][k] = {a: v * scale for a, v in lp.items()}
+                    ct["useTranPosList"][k] = {a: v * factor[h] for a, v in lp.items()}
             for k, p in enumerate(ct["selectionData"]["positions"]):
                 dist = np.linalg.norm(old_pos - vec(p), axis=1)
                 if len(dist) and dist.min() < 1e-4:

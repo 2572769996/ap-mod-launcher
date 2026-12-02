@@ -2,9 +2,9 @@ AP Mod Launcher - Azur Promilia (Japanese PC client)
 ====================================================
 
 Edit the body shape, jiggle, skirt and outfit of the playable characters and play
-with the community English translation. Your edits are patched into the game files when
-you press Start and the original files are put back when the game closes. Nothing is
-loaded into the running game.
+in English. Your edits are patched into the game files when you press Start and the
+original files are put back when the game closes. Nothing is loaded into the running
+game, unless you choose the Azur EN Patch as your English translation (see ENGLISH).
 
 
 FIRST START
@@ -41,14 +41,32 @@ EDIT A CHARACTER
 PLAY
 1. Switch your edits on under "Your edits" (one edit per outfit).
 2. English translation, Remove skirts, Remove tails and Character Transparency apply to
-   the whole session. The English translation covers the game text, the menus and
-   buttons and the start-up messages; lines a game update adds stay Japanese until they
-   are translated. Character Transparency off: all characters no longer turn see-through
+   the whole session (for the two English translations see ENGLISH below).
+   Character Transparency off: all characters no longer turn see-through
    when the camera looks up at them, including characters that are not available in the
    editor yet. The first Start with it off takes a few minutes longer; later Starts are
    quick until you change your choices.
 3. Press Start. Keep the launcher open (minimised is fine) while you play: when the game
    closes it puts the original files back.
+
+
+ENGLISH
+Switch "English translation" on and choose one of the two translations under it:
+- Launcher translation: the community translation of acedus and phist_, patched into the
+  game files like your edits. It covers the game text, the menus and buttons and the
+  start-up messages; lines a game update adds stay Japanese until they are translated.
+- Azur EN Patch by kowa-lski (https://gitlab.com/kowa-lski/azur-en-patch): a separate,
+  more complete translation that runs inside the game. When you press Start, the
+  launcher starts the game and loads the patch's DLL into it (DLL injection, the way XXMI
+  mods are loaded); the game files stay original. F9 switches between English and
+  Japanese while you play. The patch checks that it fits the game version and leaves
+  the game Japanese if it does not; kowa-lski publishes signed releases that follow game
+  updates. The launcher brings the newest release with it and looks for a newer one when
+  you choose the patch (Settings > Azur EN Patch > Check for update); every release is
+  checked against kowa-lski's signature before it is used. The patch writes its log to
+  azur-en-patch.log in the game folder.
+  WARNING: the game's anti-cheat (ACE) could detect a DLL loaded into the game. The
+  launcher asks before you use it the first time. Use it at your own risk.
 
 
 GAME UPDATES - IMPORTANT
@@ -58,9 +76,9 @@ check or be downloaded again. If the launcher was closed while you played, open 
 before updating: it puts the original files back first.
 After an update the launcher catches up by itself the next time it opens (or when you
 press Start): it reads the new game files and builds new and changed characters again,
-usually in a minute or two. Your edits are applied to the new models. The English
-translation is made for one game version; after an update it is skipped until a new
-translation is available.
+usually in a minute or two. Your edits are applied to the new models. The launcher's
+English translation is made for one game version; after an update it is skipped until a
+new translation is available. The Azur EN Patch checks the game version itself.
 
 
 PERFORMANCE OVERLAY
@@ -91,6 +109,8 @@ GOOD TO KNOW
 
 
 CREDITS
-English translation: acedus (acedy) and phist_ (ph1st). Launcher window design adapted
-from kowa-lski's azur-en-patch launcher. Editor: Blender (blender.org).
+Launcher translation: acedus (acedy) and phist_ (ph1st). Azur EN Patch: kowa-lski
+(GNU AGPLv3, included unmodified with its source in the english-dll folder; loaded with
+3dmloader from XXMI by SpectrumQT, GNU GPLv3). Launcher window design adapted from
+kowa-lski's azur-en-patch launcher. Editor: Blender (blender.org).
 See THIRD-PARTY.txt for licences.

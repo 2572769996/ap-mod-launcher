@@ -1,15 +1,15 @@
 # AP Mod Launcher
 
 Edit the playable characters of **Azur Promilia (JP)** in a simplified Blender and play
-with the community English translation. Your edits are patched into the game files when
-you press **Start**, and the original files are restored when the game closes. Nothing is
-loaded into the running game.
+in English. Your edits are patched into the game files when you press **Start**, and the
+original files are restored when the game closes. Nothing is loaded into the running game,
+unless you choose the Azur EN Patch as your English translation.
 
 ## Download
 
 Download the [latest release](https://github.com/ph1-st/ap-mod-launcher/releases/latest)
 for Windows 10/11. Extract it to a writable folder and run `AP Mod Launcher.exe`.
-Python, a portable Blender, the editor, and the current English translation are included.
+Python, a portable Blender, the editor, and both English translations are included.
 Characters are built from your installed game; no game models are distributed.
 
 When updating, extract the new release temporarily and drag the existing launcher folder
@@ -22,9 +22,16 @@ preserved.
 - **Character editor**: natural body sliders, capability-aware skirt/tail controls,
   jiggle physics, safe previews of the game's animations, and reusable presets. Bodies
   01-03 use a geometry-based chest rig when the game model has no breast bones.
-- **English translation**: community translations by acedus and phist_ for game text,
-  menus, buttons, and start-up messages. Packaged data is preferred, with automatic
-  fallback to an older `workspace/english` installation.
+- **English translation**, two to choose from:
+  - **Launcher translation**: community translations by acedus and phist_ for game text,
+    menus, buttons, and start-up messages, patched into the game files. Packaged data is
+    preferred, with automatic fallback to an older `workspace/english` installation.
+  - **[Azur EN Patch by kowa-lski](https://gitlab.com/kowa-lski/azur-en-patch)**: a more
+    complete translation that runs inside the game; the game files stay original. The
+    launcher loads its DLL into the game when it starts (DLL injection, as XXMI mods are
+    loaded) and takes new releases only from kowa-lski's signed release channel, checked
+    against kowa-lski's key. Anti-cheat software may detect a DLL loaded into the game;
+    use it at your own risk.
 - **Character Transparency**: one global switch keeps every character visible when the
   camera looks up, including characters not available in the editor.
 - **Performance overlay** (off by default): FPS, CPU/GPU load, and temperature in a
@@ -51,9 +58,10 @@ rebuilt. Existing edits and presets stay in the workspace.
 ## Safety and scope
 
 The launcher changes files only while the game is closed. It creates patched copies,
-keeps the originals, and restores them after play. It does not inject code, access game
-memory, change gameplay systems, or modify entitlements. The publisher has not approved
-these tools; use them at your own discretion.
+keeps the originals, and restores them after play. It does not change gameplay systems or
+modify entitlements. Its only code in the game is the Azur EN Patch, and only when the
+player chooses it as the English translation. The publisher has not approved these tools;
+use them at your own discretion.
 
 ## Building from source
 
@@ -73,6 +81,8 @@ launcher. Development details are in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 The mod tools are [MIT](LICENSE). The launcher window (`launcher/`) is adapted from
 [kowa-lski's Azur Promilia English patch launcher](https://gitlab.com/kowa-lski/azur-en-patch)
-and is GNU AGPL v3 ([launcher/LICENSE](launcher/LICENSE)). English translation by acedus
-(acedy) and phist_ (ph1st). Blender is distributed under the GPL. Azur Promilia and its
-content belong to their respective owners.
+and is GNU AGPL v3 ([launcher/LICENSE](launcher/LICENSE)). Launcher translation by acedus
+(acedy) and phist_ (ph1st). The Azur EN Patch is kowa-lski's work (GNU AGPL v3); releases
+include it unmodified with its licence and source, and it is loaded with 3dmloader from
+[XXMI](https://github.com/SpectrumQT/XXMI-Libs-Package) (GNU GPL v3). Blender is
+distributed under the GPL. Azur Promilia and its content belong to their respective owners.

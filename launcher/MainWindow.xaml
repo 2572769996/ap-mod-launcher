@@ -98,6 +98,13 @@
         <ControlTemplate.Triggers><Trigger Property="IsChecked" Value="True"><Setter TargetName="Track" Property="Background" Value="#AA9A71"/><Setter TargetName="Knob" Property="Fill" Value="#FFF5DA"/><Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right"/></Trigger><Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Track" Property="BorderBrush" Value="#FFF5DA"/></Trigger><Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45"/></Trigger></ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
+    <Style x:Key="Choice" TargetType="RadioButton">
+      <Setter Property="Foreground" Value="#C9D3DA"/><Setter Property="FontSize" Value="11"/><Setter Property="Cursor" Value="Hand"/><Setter Property="Margin" Value="0,0,6,0"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
+        <Border x:Name="Pill" CornerRadius="10" Background="#26405464" BorderBrush="#607687" BorderThickness="1" Padding="10,4"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+        <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Pill" Property="BorderBrush" Value="#B9C9D2"/></Trigger><Trigger Property="IsChecked" Value="True"><Setter TargetName="Pill" Property="Background" Value="#AA9A71"/><Setter TargetName="Pill" Property="BorderBrush" Value="#E2CE9F"/><Setter Property="Foreground" Value="#142C3C"/></Trigger><Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Pill" Property="BorderBrush" Value="#FFF5DA"/></Trigger><Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45"/></Trigger></ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
   </Window.Resources>
   <Grid x:Name="Scene" ClipToBounds="True">
     <Image x:Name="Artwork" Stretch="UniformToFill" HorizontalAlignment="Center" VerticalAlignment="Center"/>
@@ -149,6 +156,10 @@
           <ToggleButton x:Name="EnglishToggle" Style="{StaticResource Switch}" Margin="0,8,0,0">
             <StackPanel><TextBlock Text="English translation" FontSize="13" Foreground="#F0EEE6"/><TextBlock x:Name="EnglishNote" Text="Community translation, patched into the game files" FontSize="11" Foreground="#93A6B3" TextWrapping="Wrap"/></StackPanel>
           </ToggleButton>
+          <StackPanel x:Name="EnglishChoice" Orientation="Horizontal" Margin="0,4,0,2">
+            <RadioButton x:Name="EnglishFiles" GroupName="EnglishSource" Style="{StaticResource Choice}" Content="Launcher translation" AutomationProperties.Name="English: this launcher's translation"/>
+            <RadioButton x:Name="EnglishDll" GroupName="EnglishSource" Style="{StaticResource Choice}" Content="Azur EN Patch by kowa-lski" AutomationProperties.Name="English: Azur EN Patch by kowa-lski"/>
+          </StackPanel>
           <ToggleButton x:Name="RemoveSkirts" Style="{StaticResource Switch}" Margin="0,6,0,0" Content="Remove skirts on every edit"/>
           <ToggleButton x:Name="RemoveTails" Style="{StaticResource Switch}" Margin="0,2,0,0" Content="Remove tails on every edit"/>
           <ToggleButton x:Name="Transparency" Style="{StaticResource Switch}" Margin="0,2,0,0" Content="Character Transparency" ToolTip="On: characters turn see-through when the camera looks up at them (the game's normal behaviour). Off: all characters stay visible, including ones not available in the editor yet."/>
@@ -164,7 +175,7 @@
           <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE7BA;" FontSize="14" Foreground="#E2CE9F" VerticalAlignment="Center" Margin="0,0,8,0"/>
           <TextBlock Text="Game updates come first" FontFamily="Palatino Linotype" FontSize="16" Foreground="#F3E9D4"/>
         </StackPanel>
-        <TextBlock x:Name="NoticeText" FontSize="11" Foreground="#C0CCD5" TextWrapping="Wrap" Margin="0,8,0,0" Text="Update the game with the official launcher first, then start it here.&#10;&#10;Your edits and the English text are added to the game files when you press Start and the original files are put back as soon as the game closes, so the game folder is original whenever you are not playing.&#10;&#10;The official launcher checks every game file when it updates or repairs the game. Never update or repair while the game runs from here: patched files could fail that check or be downloaded again. If that happened, close the game, open this launcher once (it puts the originals back) and update again."/>
+        <TextBlock x:Name="NoticeText" FontSize="11" Foreground="#C0CCD5" TextWrapping="Wrap" Margin="0,8,0,0" Text="Update the game with the official launcher first, then start it here.&#10;&#10;Your edits and the launcher's English text are added to the game files when you press Start and the original files are put back as soon as the game closes, so the game folder is original whenever you are not playing.&#10;&#10;The official launcher checks every game file when it updates or repairs the game. Never update or repair while the game runs from here: patched files could fail that check or be downloaded again. If that happened, close the game, open this launcher once (it puts the originals back) and update again."/>
       </StackPanel>
     </Border>
 
@@ -227,6 +238,13 @@
               <TextBlock Text="Performance overlay" Style="{StaticResource FieldLabel}"/>
               <TextBlock x:Name="FpsNote" FontSize="11" Foreground="#93A6B3" TextWrapping="Wrap" Text="FPS needs Windows' permission to read frame timings, the same one the Xbox Game Bar asks for. Windows asks for admin approval once; sign out of Windows and back in afterwards."/>
               <Button x:Name="AllowFps" Content="Allow FPS" Margin="0,8,0,0" Padding="9,8"/>
+              <TextBlock Text="Azur EN Patch" Style="{StaticResource FieldLabel}"/>
+              <TextBlock x:Name="PatchCredits" FontSize="11" Foreground="#93A6B3" TextWrapping="Wrap" Text="Azur EN Patch by kowa-lski (gitlab.com/kowa-lski/azur-en-patch, GNU AGPLv3)."/>
+              <TextBlock x:Name="PatchStatus" FontSize="11" Foreground="#C0CCD5" TextWrapping="Wrap" Margin="0,6,0,0"/>
+              <Grid Margin="0,8,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                <Button x:Name="PatchUpdate" Content="Check for update" Margin="0,0,4,0" Padding="9,8" ToolTip="Ask kowa-lski's GitLab for a newer signed release"/>
+                <Button x:Name="PatchFolder" Grid.Column="1" Content="Licence and source" Margin="4,0,0,0" Padding="9,8" ToolTip="The patch as published: its licence, source code and notices"/>
+              </Grid>
               <Grid x:Name="BackgroundHeader" Margin="0,20,0,8">
                 <TextBlock Text="Backgrounds" FontSize="12" Foreground="#C7C6C0" VerticalAlignment="Center"/>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
