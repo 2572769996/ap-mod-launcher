@@ -12,6 +12,7 @@ line (or `FAIL <message>` and exit code 1), so any front end can drive it:
   python -m ap_modding.launcher_api characters # characters that can be edited
   python -m ap_modding.launcher_api edit --id 108001 --skin 04_cloth_014 [--file X.blend]
   python -m ap_modding.launcher_api english-update   # newest Azur EN Patch release
+  python -m ap_modding.launcher_api english-start    # (as administrator) game + patch
   python -m ap_modding.launcher_api update-check     # is a newer launcher out?
   python -m ap_modding.launcher_api update-prepare   # download and check it (selfupdate.py)
 
@@ -390,15 +391,72 @@ def apply(install, want: dict, launch_after: bool, log=print) -> dict:
     else:
         log("Nothing selected: the game files are original.")
     if launch_after:
-        launch(install, log)
         if patch is not None:
-            loaded = _load_english_dll(install, *patch, log)
+            loaded = _start_with_english_dll(install, patch[0], log)
+        else:
+            launch(install, log)
     elif patch is not None:
         log("The Azur EN Patch is loaded when the game starts from the launcher.")
     result = state(install)
     if loaded is not None:
         result["english_dll_result"] = loaded
     return result
+
+
+ELEVATED_FILES = REPO / "workspace" / "launcher"  # english-start.json / .log
+
+
+def _start_with_english_dll(install, release, log=print, run_elevated=None) -> dict:
+    """Start the game with the Azur EN Patch. The game wants administrator rights: started
+    without them it closes its first process and starts again as administrator, and a patch
+    loaded into that first process is gone. The official launcher and kowa-lski's own run as
+    administrator; so does this step (AP Mod Launcher.exe --english-start, one Windows
+    prompt), which starts the game and loads the patch (english_start). Problems become the
+    result's message; the game is started either way."""
+    from ap_modding import english_dll, installer
+
+    run_elevated = run_elevated or english_dll.run_elevated
+    result_file = ELEVATED_FILES / "english-start.json"
+    progress = ELEVATED_FILES / "english-start.log"
+    ELEVATED_FILES.mkdir(parents=True, exist_ok=True)
+    for path in (result_file, progress):
+        path.unlink(missing_ok=True)
+    log("Starting the game as administrator, as the official launcher does, to load the English")
+    log("patch: allow AP Mod Launcher in Windows' prompt ...")
+    arguments = ["--english-start", str(install.root), str(result_file), str(progress)]
+    try:
+        run_elevated(REPO / "AP Mod Launcher.exe", arguments, progress, log)
+        loaded = json.loads(result_file.read_text(encoding="utf-8"))
+    except english_dll.ElevationDeclined:
+        loaded = {
+            "ok": False,
+            "message": "English patch not loaded: Windows' administrator prompt was declined.",
+        }
+    except (english_dll.ReleaseError, OSError, ValueError) as exc:
+        loaded = {"ok": False, "message": f"English patch not loaded: {exc}"}
+    if not loaded.get("started") and not installer.game_running():
+        launch(install, log)  # the game starts all the same, in Japanese
+    loaded = {"ok": bool(loaded.get("ok")), "message": str(loaded.get("message", ""))}
+    loaded["release"] = release.version
+    log(loaded["message"])
+    return loaded
+
+
+def english_start(install, log=print) -> dict:
+    """The administrator step of a start with the Azur EN Patch (see _start_with_english_dll):
+    start the game, which then has administrator rights from the beginning, and load the
+    patch into it. The release is chosen and checked here again."""
+    from ap_modding import english_dll, installer
+
+    if installer.game_running():
+        return {"ok": False, "started": False, "message": "The game is already running."}
+    try:
+        release, folder = english_dll.current()
+    except english_dll.ReleaseError as exc:
+        launch(install, log)
+        return {"ok": False, "started": True, "message": f"English patch not loaded: {exc}"}
+    launch(install, log)
+    return {**_load_english_dll(install, release, folder, log), "started": True}
 
 
 def _load_english_dll(install, release, folder: Path, log=print) -> dict:
@@ -684,6 +742,7 @@ def main(argv=None) -> int:
             "english-update",
             "update-check",
             "update-prepare",
+            "english-start",
         ],
     )
     parser.add_argument("--mods", nargs="*", default=[])
@@ -743,6 +802,8 @@ def main(argv=None) -> int:
             result = characters(install, log)
         elif args.command == "setup":
             result = setup(install, log)
+        elif args.command == "english-start":  # as administrator (_start_with_english_dll)
+            result = english_start(install, log)
         elif args.command == "english-update":
             from ap_modding import english_dll
 

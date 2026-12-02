@@ -34,10 +34,11 @@ preserved: prepared characters, edits, mods, presets, backgrounds and settings.
     preferred, with automatic fallback to an older `workspace/english` installation.
   - **[Azur EN Patch by kowa-lski](https://gitlab.com/kowa-lski/azur-en-patch)**: a more
     complete translation that runs inside the game; the game files stay original. The
-    launcher loads its DLL into the game when it starts (DLL injection, as XXMI mods are
-    loaded) and takes new releases only from kowa-lski's signed release channel, checked
-    against kowa-lski's key. Anti-cheat software may detect a DLL loaded into the game;
-    use it at your own risk.
+    launcher starts the game as administrator, as the official launcher does (Windows
+    asks once per start). It then loads the patch's DLL into the game (DLL injection, as
+    XXMI mods are loaded). It takes new releases only from kowa-lski's signed release
+    channel, checked against kowa-lski's key. Anti-cheat software may detect a DLL loaded
+    into the game; use it at your own risk.
 - **Character Transparency**: one global switch keeps every character visible when the
   camera looks up, including characters not available in the editor.
 - **Performance overlay** (off by default): FPS, CPU/GPU load, and temperature in a

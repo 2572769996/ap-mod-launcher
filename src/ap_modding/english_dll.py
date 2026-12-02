@@ -31,6 +31,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import time
 import urllib.error
@@ -526,6 +527,7 @@ def _kernel32():
         "OpenProcess": ([dword, boolean, dword], handle),
         "QueryFullProcessImageNameW": ([handle, dword, wintypes.LPWSTR, size], boolean),
         "WaitForSingleObject": ([handle, dword], dword),
+        "GetExitCodeProcess": ([handle, size], boolean),
         "CloseHandle": ([handle], boolean),
         "FreeLibrary": ([wintypes.HMODULE], boolean),
     }
@@ -535,8 +537,8 @@ def _kernel32():
     return k
 
 
-def _processes(exe_name: str) -> list[int]:
-    """Ids of the processes with this exe name (a snapshot of all processes)."""
+def _snapshot() -> list[tuple[int, str]]:
+    """(id, exe name) of every running process."""
     k = _kernel32()
     snapshot = k.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
     if snapshot in (None, wintypes.HANDLE(-1).value):
@@ -547,12 +549,16 @@ def _processes(exe_name: str) -> list[int]:
         entry.dwSize = ctypes.sizeof(entry)
         more = k.Process32FirstW(snapshot, ctypes.byref(entry))
         while more:
-            if entry.szExeFile.casefold() == exe_name.casefold():
-                found.append(int(entry.th32ProcessID))
+            found.append((int(entry.th32ProcessID), entry.szExeFile))
             more = k.Process32NextW(snapshot, ctypes.byref(entry))
     finally:
         k.CloseHandle(snapshot)
     return found
+
+
+def _processes(exe_name: str) -> list[int]:
+    """Ids of the processes with this exe name (a snapshot of all processes)."""
+    return [pid for pid, name in _snapshot() if name.casefold() == exe_name.casefold()]
 
 
 def running_games() -> list[int]:
@@ -599,14 +605,10 @@ def game_processes(exe: Path) -> list[int]:
 
 
 def process_alive(pid: int) -> bool:
-    k = _kernel32()
-    process = k.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
-    if not process:
-        return ctypes.get_last_error() != 87  # denied: it exists
-    try:
-        return k.WaitForSingleObject(process, 0) == 0x102  # WAIT_TIMEOUT: still running
-    finally:
-        k.CloseHandle(process)
+    """Is process `pid` still in Windows' process list? No handle to it is asked for: the
+    game's anti-cheat can take the rights away from one, and a wait on such a handle fails
+    as if the game had closed."""
+    return any(found == pid for found, _ in _snapshot())
 
 
 def inject(loader: Path, dll: Path, pid: int, timeout: int = 15) -> None:
@@ -679,26 +681,129 @@ def attach(
     log=print,
     start_timeout: float = 60.0,
     hook_timeout: float = 60.0,
+    restart_timeout: float = 20.0,
+    attempts: int = 3,
 ) -> dict:
     """After the game was started: find its process, load the patch into it and wait for the
     patch's report. The game runs either way, so problems come back as the result
     ({"ok": False, "message": ...}) instead of an error."""
     folder = Path(folder)
+    tried: list[int] = []  # game processes the patch went into
     try:
-        deadline = time.monotonic() + start_timeout
-        found = game_processes(exe)
-        while not found and time.monotonic() < deadline:
-            time.sleep(0.1)
-            found = game_processes(exe)
-        if not found:
-            return {"ok": False, "message": "English patch not loaded: the game did not start."}
-        pid = found[0]
         for old in folder.glob("azur-en-patch-status-*.json"):
             old.unlink(missing_ok=True)
-        log("Loading the English patch (Azur EN Patch by kowa-lski) ...")
-        inject(folder / LOADER, folder / DLL, pid)
-        log("Waiting for the English patch to hook the game's text ...")
-        report = wait_status(folder, pid, hook_timeout)
+        while True:
+            # The game can end its first process and go on in a new one (it does to get
+            # administrator rights when it has none): the patch then goes into the new one.
+            wait = start_timeout if not tried else restart_timeout
+            deadline = time.monotonic() + wait
+            found = [p for p in game_processes(exe) if p not in tried]
+            while not found and time.monotonic() < deadline:
+                time.sleep(0.1)
+                found = [p for p in game_processes(exe) if p not in tried]
+            if not found:
+                if tried:
+                    return describe({"state": "error", "code": "GameExited"})
+                return {"ok": False, "message": "English patch not loaded: the game did not start."}
+            pid = found[0]
+            if tried:
+                log(f"The game went on in a new process ({pid}): loading the patch again ...")
+            else:
+                log("Loading the English patch (Azur EN Patch by kowa-lski) ...")
+            inject(folder / LOADER, folder / DLL, pid)
+            tried.append(pid)
+            log("Waiting for the English patch to hook the game's text ...")
+            report = wait_status(folder, pid, hook_timeout)
+            if report.get("code") != "GameExited" or len(tried) >= attempts:
+                return describe(report)
     except (ReleaseError, OSError) as exc:
         return {"ok": False, "message": f"English patch not loaded: {exc}"}
-    return describe(report)
+
+
+class ElevationDeclined(ReleaseError):
+    """Windows' administrator prompt was answered with No."""
+
+
+class _ShellExecuteInfo(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("fMask", wintypes.ULONG),
+        ("hwnd", wintypes.HWND),
+        ("lpVerb", wintypes.LPCWSTR),
+        ("lpFile", wintypes.LPCWSTR),
+        ("lpParameters", wintypes.LPCWSTR),
+        ("lpDirectory", wintypes.LPCWSTR),
+        ("nShow", ctypes.c_int),
+        ("hInstApp", wintypes.HINSTANCE),
+        ("lpIDList", ctypes.c_void_p),
+        ("lpClass", wintypes.LPCWSTR),
+        ("hkeyClass", wintypes.HKEY),
+        ("dwHotKey", wintypes.DWORD),
+        ("hIconOrMonitor", wintypes.HANDLE),
+        ("hProcess", wintypes.HANDLE),
+    ]
+
+
+def _forward(progress: Path, offset: int, log) -> int:
+    """Log the complete lines added to `progress` since `offset`; the new offset."""
+    try:
+        with open(progress, "rb") as handle:
+            handle.seek(offset)
+            data = handle.read()
+    except OSError:
+        return offset
+    end = data.rfind(b"\n") + 1
+    for line in data[:end].decode("utf-8", "replace").splitlines():
+        if line.strip():
+            log(line.strip())
+    return offset + end
+
+
+def run_elevated(
+    program: Path,
+    arguments: list[str],
+    progress: Path,
+    log=print,
+    timeout: float = 420.0,  # the game's start, up to three loads and their reports
+    verb: str = "runas",
+) -> int:
+    """Run `program` as administrator (Windows asks the user) and wait for it; the lines it
+    writes to `progress` are logged meanwhile. Its exit code; ElevationDeclined when the
+    user said No. `verb` "open" runs it without the prompt (tests)."""
+    info = _ShellExecuteInfo()
+    info.cbSize = ctypes.sizeof(info)
+    info.fMask = 0x40 | 0x100 | 0x400  # NOCLOSEPROCESS | NOASYNC | FLAG_NO_UI
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    info.hwnd = user32.GetForegroundWindow()  # the prompt comes up in front of the launcher
+    info.lpVerb = verb
+    info.lpFile = str(program)
+    info.lpParameters = subprocess.list2cmdline([str(a) for a in arguments])
+    info.lpDirectory = str(Path(program).parent)
+    info.nShow = 1  # SW_SHOWNORMAL
+    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+    shell32.ShellExecuteExW.argtypes = [ctypes.POINTER(_ShellExecuteInfo)]
+    shell32.ShellExecuteExW.restype = wintypes.BOOL
+    if not shell32.ShellExecuteExW(ctypes.byref(info)):
+        error = ctypes.get_last_error()
+        if error == 1223:  # ERROR_CANCELLED
+            raise ElevationDeclined("Windows' administrator prompt was declined.")
+        raise ctypes.WinError(error)
+    if not info.hProcess:
+        raise ReleaseError("Windows did not start the administrator step.")
+    k = _kernel32()
+    try:
+        deadline, offset = time.monotonic() + timeout, 0
+        while True:
+            finished = k.WaitForSingleObject(info.hProcess, 200) == 0  # WAIT_OBJECT_0
+            offset = _forward(progress, offset, log)
+            if finished:
+                break
+            if time.monotonic() > deadline:
+                raise ReleaseError("The administrator step did not finish in time.")
+        code = wintypes.DWORD()
+        if not k.GetExitCodeProcess(info.hProcess, ctypes.byref(code)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return int(code.value)
+    finally:
+        k.CloseHandle(info.hProcess)

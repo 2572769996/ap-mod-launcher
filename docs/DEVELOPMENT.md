@@ -157,10 +157,25 @@ launcher does:
   from the channel must not have expired, nor be older than the newest one seen), the
   package's SHA-256, its package list, the DLL against the signed hash and 3dmloader.dll
   against the hash their scripts pin.
-- `apply --english-dll --launch` installs the edits without the file translation, starts
-  the game, finds its process by the exe's full path, unpacks the newest release into
-  `workspace\english-dll\<sha>` and calls `Inject(pid, dll, 15)` of their bundled
-  3dmloader.dll (XXMI's direct mode). The patch then writes
+- `apply --english-dll --launch` installs the edits without the file translation. It then
+  starts the game as administrator, because the game wants administrator rights. Its
+  protection shell (`AzurPromiliaJPBase.dll`, TenProtect) restarts a game started without
+  them with `runas` and ends the first process. A patch loaded into that first process is
+  lost, and the game goes on in Japanese. The official launcher and kowa-lski's both run
+  as administrator for this reason.
+- The elevated step: `apply` runs `AP Mod Launcher.exe --english-start <game> <result>
+  <progress>` with ShellExecuteEx `runas` (`english_dll.run_elevated`), which shows one
+  Windows prompt. That copy (`EnglishStart` in `App.cs`) runs `launcher_api english-start`.
+  The command checks the release again, starts the game, finds its process by the exe's
+  full path, unpacks the newest release into `workspace\english-dll\<sha>` and calls
+  `Inject(pid, dll, 15)` of their bundled 3dmloader.dll (XXMI's direct mode). Progress
+  lines and the result come back through the two files, which must be in
+  `workspace\launcher`.
+- If the prompt is declined or the step fails, the game is started normally, without the
+  patch. If the game still moves to a new process, the patch is loaded into the new one
+  (up to three processes). The launcher checks whether the game still runs in the process
+  list, not through a process handle: the anti-cheat can take a handle's rights away,
+  which looked as if the game had closed. The patch then writes
   `azur-en-patch-status-<pid>.json` beside the DLL (ready, or an error code such as
   `UnsupportedClient`), which the launcher shows, and its log to `azur-en-patch.log` in the
   game folder. A problem with the patch never fails the start: the game runs in Japanese

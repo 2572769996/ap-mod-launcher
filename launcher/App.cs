@@ -43,6 +43,8 @@ namespace ApModding.Launcher {
             if (args.Length >= 2 && args[0] == "--allow-fps") return FpsPermission.Grant(args[1]);
             // the last step of a launcher update, run by a copy of this program (SelfUpdate)
             if (args.Length >= 3 && args[0] == "--apply-update") return SelfUpdate.Apply(args[1], args[2], args.Length > 3 && args[3] == "--quiet");
+            // the administrator step of a start with the Azur EN Patch (EnglishStart)
+            if (args.Length >= 4 && args[0] == "--english-start") return EnglishStart.Run(args[1], args[2], args[3]);
             AppContext.SetSwitch("Switch.System.Windows.DoNotScaleForDpiChanges", false);
             bool preview = args.Length >= 2 && args[0] == "--preview";
             // one launcher at a time: two would patch and restore the same game files
@@ -237,6 +239,40 @@ namespace ApModding.Launcher {
         static void Relaunch(string root, string exe) {
             try { Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true, WorkingDirectory = root }); }
             catch (Exception error) { Note(root, "could not start the launcher again: " + error.Message); }
+        }
+    }
+
+    // A start with the Azur EN Patch, run as administrator by launcher_api (Windows asks): the
+    // game wants administrator rights, and started without them it closes its first process
+    // and starts again as administrator, which lost the patch loaded into that first process.
+    // Started from here it has them from the beginning, as from the official launcher or
+    // kowa-lski's (both run as administrator). Runs `launcher_api english-start` for the game
+    // in gameRoot; its progress lines go to progressFile, its result (JSON) to resultFile.
+    public static class EnglishStart {
+        public static int Run(string gameRoot, string resultFile, string progressFile) {
+            var json = new JavaScriptSerializer();
+            Dictionary<string, object> result;
+            int code = 0;
+            try {   // only the launcher's own files are written (this runs as administrator)
+                Backend.Locate();
+                string allowed = Path.GetFullPath(Path.Combine(Backend.Workspace, "launcher")) + "\\";
+                foreach (string file in new[] { resultFile, progressFile })
+                    if (!Path.GetFullPath(file).StartsWith(allowed, StringComparison.OrdinalIgnoreCase)) return 3;
+            } catch (Exception) { return 3; }
+            try {
+                if (!File.Exists(Path.Combine(gameRoot, "AzurPromiliaJP.exe"))) throw new InvalidOperationException("AzurPromiliaJP.exe is not in " + gameRoot);
+                Backend.Game = gameRoot;
+                result = Backend.RunNow(new List<string> { "english-start" }, line => {
+                    try { File.AppendAllText(progressFile, line + Environment.NewLine, new UTF8Encoding(false)); }
+                    catch (IOException) { } catch (UnauthorizedAccessException) { }
+                });
+            } catch (Exception error) {
+                result = new Dictionary<string, object> { { "ok", false }, { "message", "English patch not loaded: " + error.Message } };
+                code = 1;
+            }
+            try { File.WriteAllText(resultFile, json.Serialize(result), new UTF8Encoding(false)); }
+            catch (Exception) { return 2; }
+            return code;
         }
     }
 

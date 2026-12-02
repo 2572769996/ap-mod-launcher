@@ -291,3 +291,80 @@ def test_a_failure_while_loading_never_fails_the_start(monkeypatch):
     release = Release(SIGNED, PAYLOAD, Path("x.zip"))
     result = launcher_api._load_english_dll(Install(), release, Path("f"), log=lambda _: None)
     assert result["ok"] is False and result["release"] == 23 and "bug" in result["message"]
+
+
+def test_a_running_game_is_seen_in_the_process_list_only(monkeypatch):
+    import os
+    import subprocess
+    import sys
+
+    assert english_dll.process_alive(os.getpid())
+    finished = subprocess.Popen([sys.executable, "-c", "pass"])
+    finished.wait()
+    assert not english_dll.process_alive(finished.pid)
+    # the anti-cheat can refuse every handle to the game: none is asked for
+    monkeypatch.setattr(english_dll, "_kernel32", lambda: _NoHandles())
+    monkeypatch.setattr(english_dll, "_snapshot", lambda: [(42, "AzurPromiliaJP.exe")])
+    assert english_dll.process_alive(42) and not english_dll.process_alive(43)
+
+
+class _NoHandles:
+    def __getattr__(self, name):
+        raise AssertionError(f"no handle may be needed ({name})")
+
+
+def test_attach_follows_the_game_into_its_new_process(tmp_path, monkeypatch):
+    # started without administrator rights the game ends its first process and starts again
+    running = {"pids": [100]}
+    loaded = []
+    monkeypatch.setattr(english_dll, "game_processes", lambda exe: list(running["pids"]))
+
+    def inject(loader, dll, pid, timeout=15):
+        loaded.append(pid)
+
+    def wait_status(folder, pid, timeout):
+        if pid == 100:
+            running["pids"] = [200]  # the first process closed, the game went on in 200
+            return {"state": "error", "code": "GameExited"}
+        return {"state": "ready"}
+
+    monkeypatch.setattr(english_dll, "inject", inject)
+    monkeypatch.setattr(english_dll, "wait_status", wait_status)
+    lines = []
+    result = english_dll.attach(tmp_path / "AzurPromiliaJP.exe", tmp_path, log=lines.append)
+    assert result["ok"] is True and loaded == [100, 200]
+    assert any("new process (200)" in line for line in lines)
+
+    # it closed for good: said so, after a short wait for a new process
+    running["pids"], loaded[:] = [100], []
+    monkeypatch.setattr(english_dll, "wait_status", lambda folder, pid, timeout: _gone(running))
+    result = english_dll.attach(
+        tmp_path / "AzurPromiliaJP.exe", tmp_path, log=lambda _: None, restart_timeout=0.2
+    )
+    assert loaded == [100] and result["ok"] is False and "closed" in result["message"]
+
+
+def _gone(running):
+    running["pids"] = []
+    return {"state": "error", "code": "GameExited"}
+
+
+def test_run_elevated_waits_and_passes_on_the_progress(tmp_path):
+    import sys
+
+    progress = tmp_path / "progress.log"
+    script = (
+        "import sys, time\n"
+        "with open(sys.argv[1], 'a', encoding='utf-8') as f:\n"
+        "    f.write('Starting the game ...\\n'); f.flush(); time.sleep(0.5)\n"
+        "    f.write('English patch active\\n')\n"
+        "sys.exit(3)\n"
+    )
+    pythonw = Path(sys.executable).with_name("pythonw.exe")
+    program = pythonw if pythonw.exists() else Path(sys.executable)
+    lines = []
+    code = english_dll.run_elevated(
+        program, ["-c", script, str(progress)], progress, lines.append, timeout=30, verb="open"
+    )
+    assert code == 3
+    assert lines == ["Starting the game ...", "English patch active"]

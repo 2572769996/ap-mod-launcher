@@ -69,7 +69,10 @@ Switch "English translation" on and choose one of the two translations under it:
 - Azur EN Patch by kowa-lski (https://gitlab.com/kowa-lski/azur-en-patch): a separate,
   more complete translation that runs inside the game. When you press Start, the
   launcher starts the game and loads the patch's DLL into it (DLL injection, the way XXMI
-  mods are loaded); the game files stay original. F9 switches between English and
+  mods are loaded); the game files stay original. The game runs as administrator (the
+  official launcher starts it that way too), so with the patch Windows asks once per
+  Start whether AP Mod Launcher may make changes: choose Yes. The launcher then starts
+  the game as administrator and loads the patch. F9 switches between English and
   Japanese while you play. The patch checks that it fits the game version and leaves
   the game Japanese if it does not; kowa-lski publishes signed releases that follow game
   updates. The launcher brings the newest release with it and looks for a newer one when
