@@ -74,7 +74,7 @@ where the body has none), with its own settings and Impact reach.
 bl_info = {
     "name": "AP Mod Tools",
     "author": "AP-Modding",
-    "version": (0, 9, 21),
+    "version": (0, 9, 22),
     "blender": (4, 2, 0),
     "location": "3D View > Sidebar (N) > AP Mod",
     "description": "Body sliders, jiggle zones, motion preview and mod export for Azur Promilia",

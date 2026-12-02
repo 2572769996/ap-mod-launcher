@@ -41,6 +41,8 @@ namespace ApModding.Launcher {
         public static int Main(string[] args) {
             // the elevated helper of "Allow FPS" (FpsPermission.RequestGrant): add the user, exit
             if (args.Length >= 2 && args[0] == "--allow-fps") return FpsPermission.Grant(args[1]);
+            // the last step of a launcher update, run by a copy of this program (SelfUpdate)
+            if (args.Length >= 3 && args[0] == "--apply-update") return SelfUpdate.Apply(args[1], args[2], args.Length > 3 && args[3] == "--quiet");
             AppContext.SetSwitch("Switch.System.Windows.DoNotScaleForDpiChanges", false);
             bool preview = args.Length >= 2 && args[0] == "--preview";
             // one launcher at a time: two would patch and restore the same game files
@@ -52,6 +54,7 @@ namespace ApModding.Launcher {
             }
             try {
                 Backend.Locate();
+                if (!preview) SelfUpdate.CleanTemp();
                 var application = new Application();
                 application.ShutdownMode = ShutdownMode.OnMainWindowClose;
                 if (preview) return Preview(args);
@@ -66,15 +69,18 @@ namespace ApModding.Launcher {
             }
         }
 
-        // Renders the window to a PNG without showing it: --preview out.png [settings]
+        // Renders the window to a PNG without showing it: --preview out.png [settings|updates|update]
         static int Preview(string[] args) {
             var controller = new LauncherWindow(true);
             controller.LoadNow();
-            if (args.Length > 2 && args[2] == "settings") controller.ShowSettings(true);
+            string mode = args.Length > 2 ? args[2] : "";
+            if (mode == "settings" || mode == "updates") controller.ShowSettings(true);
+            if (mode == "update") controller.ShowUpdate("0.9.99");
             double width = 1120, height = 660;
             var scene = (FrameworkElement)controller.Window.Content;
             scene.Width = width; scene.Height = height;
             scene.Measure(new Size(width, height)); scene.Arrange(new Rect(0, 0, width, height)); scene.UpdateLayout();
+            if (mode == "updates") ((FrameworkElement)controller.Window.FindName("CheckUpdates")).BringIntoView();
             controller.Window.Dispatcher.Invoke(new Action(() => { }), DispatcherPriority.ApplicationIdle);
             scene.UpdateLayout();
             var bitmap = new RenderTargetBitmap((int)width, (int)height, 96, 96, PixelFormats.Pbgra32);
@@ -98,6 +104,140 @@ namespace ApModding.Launcher {
         public bool PatchWarned;             // the Azur EN Patch's warning was answered with Yes
         public string[] Remove = new string[0];
         public bool Overlay;                 // performance overlay over the game window
+        public bool AutoUpdate = true;       // look for a new launcher version at start
+    }
+
+    // The last step of a launcher update (src/ap_modding/selfupdate.py downloads and checks it
+    // into .ap-update): a copy of this program, started from the temp folder once the launcher
+    // has closed, moves the checked files into the program folder. Every file it replaces is
+    // kept until the end, and on any failure everything goes back as it was.
+    public static class SelfUpdate {
+        const string Stage = ".ap-update";
+
+        public static void Start(string root) {
+            string self = Process.GetCurrentProcess().MainModule.FileName;
+            string copy = Path.Combine(Path.GetTempPath(), "ap-mod-launcher-update-" + Guid.NewGuid().ToString("N") + ".exe");
+            File.Copy(self, copy);
+            string folder = Path.GetFullPath(root).TrimEnd('\\');
+            Process.Start(new ProcessStartInfo(copy, "--apply-update \"" + folder + "\" " + Process.GetCurrentProcess().Id) { UseShellExecute = false });
+        }
+
+        // Copies left in the temp folder by earlier updates (a program cannot delete itself).
+        public static void CleanTemp() {
+            try {
+                foreach (string old in Directory.GetFiles(Path.GetTempPath(), "ap-mod-launcher-update-*.exe")) {
+                    try { if (File.GetCreationTimeUtc(old) < DateTime.UtcNow.AddMinutes(-2)) File.Delete(old); }
+                    catch (IOException) { } catch (UnauthorizedAccessException) { }
+                }
+            } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+
+        static string Safe(string path) {
+            string[] parts = (path ?? "").Split('/');
+            if (path == null || path.Length == 0 || path.IndexOf(':') >= 0 || path.IndexOf('\\') >= 0 || parts.Any(p => p.Length == 0 || p == "." || p == "..")
+                || parts[0].Equals("workspace", StringComparison.OrdinalIgnoreCase) || parts[0].Equals(Stage, StringComparison.OrdinalIgnoreCase))
+                throw new IOException("the update lists an unsafe path: " + path);
+            return String.Join("\\", parts);
+        }
+
+        static string Sha256(string path) {
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+            using (var stream = File.OpenRead(path))
+                return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
+        }
+
+        // A file can stay locked for a moment (the closing launcher, a virus scanner).
+        static void Retry(Action action) {
+            for (int attempt = 0; ; attempt++) {
+                try { action(); return; }
+                catch (IOException) { if (attempt >= 20) throw; System.Threading.Thread.Sleep(500); }
+                catch (UnauthorizedAccessException) { if (attempt >= 20) throw; System.Threading.Thread.Sleep(500); }
+            }
+        }
+
+        static void Note(string root, string line) {
+            try { File.AppendAllText(Path.Combine(root, "workspace", "launcher", "launcher.log"), DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + "  " + line + Environment.NewLine, Encoding.UTF8); }
+            catch (IOException) { } catch (UnauthorizedAccessException) { } catch (ArgumentException) { }
+        }
+
+        // quiet (tests): no message and no restart; the result is in the log and the exit code.
+        public static int Apply(string rootText, string pidText, bool quiet) {
+            string root = Path.GetFullPath(rootText);
+            string stage = Path.Combine(root, Stage), backup = Path.Combine(stage, "backup");
+            string exe = Path.Combine(root, "AP Mod Launcher.exe");
+            var moved = new List<string[]>();   // {target, its saved copy or null, "new" when the update put it there}
+            string version = "?";
+            try {
+                int pid;
+                if (Int32.TryParse(pidText, out pid)) {
+                    try { using (var old = Process.GetProcessById(pid)) old.WaitForExit(60000); }
+                    catch (ArgumentException) { }   // closed already
+                    catch (InvalidOperationException) { } catch (System.ComponentModel.Win32Exception) { }   // a locked file waits in Retry
+                }
+                var plan = new JavaScriptSerializer { MaxJsonLength = Int32.MaxValue }.Deserialize<Dictionary<string, object>>(File.ReadAllText(Path.Combine(stage, "plan.json"), Encoding.UTF8));
+                version = Convert.ToString(plan["version"], CultureInfo.InvariantCulture);
+                foreach (var entry in ((IEnumerable)plan["files"]).Cast<Dictionary<string, object>>()) {
+                    string rel = Safe(Convert.ToString(entry["path"], CultureInfo.InvariantCulture));
+                    string target = Path.Combine(root, rel), staged = Path.Combine(stage, "files", rel), saved = Path.Combine(backup, rel);
+                    Directory.CreateDirectory(Path.GetDirectoryName(target));
+                    string keep = null;
+                    if (File.Exists(target)) { Directory.CreateDirectory(Path.GetDirectoryName(saved)); Retry(() => File.Move(target, saved)); keep = saved; }
+                    moved.Add(new[] { target, keep, "new" });
+                    Retry(() => File.Move(staged, target));
+                    if (new FileInfo(target).Length != Convert.ToInt64(entry["size"], CultureInfo.InvariantCulture) || Sha256(target) != Convert.ToString(entry["sha256"], CultureInfo.InvariantCulture))
+                        throw new IOException(rel + " failed its checksum");
+                }
+                foreach (var item in (IEnumerable)plan["obsolete"]) {   // files the new version no longer has
+                    string rel = Safe(Convert.ToString(item, CultureInfo.InvariantCulture));
+                    string target = Path.Combine(root, rel), saved = Path.Combine(backup, rel);
+                    if (!File.Exists(target)) continue;
+                    Directory.CreateDirectory(Path.GetDirectoryName(saved));
+                    Retry(() => File.Move(target, saved));
+                    moved.Add(new[] { target, saved, "old" });
+                }
+                string list = Path.Combine(root, "release.json"), listSaved = Path.Combine(backup, "release.json");
+                string listKeep = null;
+                if (File.Exists(list)) { Retry(() => File.Move(list, listSaved)); listKeep = listSaved; }
+                moved.Add(new[] { list, listKeep, "new" });
+                File.Copy(Path.Combine(stage, "release.json"), list);
+                Note(root, "updated to " + version);
+            } catch (Exception error) {
+                var stuck = new List<string>();
+                for (int i = moved.Count - 1; i >= 0; i--) {   // undo in reverse
+                    string[] step = moved[i];
+                    try {
+                        Retry(() => {
+                            if (step[2] == "new" && File.Exists(step[0])) File.Delete(step[0]);
+                            if (step[1] != null && File.Exists(step[1])) File.Move(step[1], step[0]);
+                        });
+                    } catch (Exception) { stuck.Add(step[0]); }   // keep undoing the rest
+                }
+                if (stuck.Count == 0) {
+                    Note(root, "update to " + version + " failed, nothing changed: " + error.Message);
+                    try { Directory.Delete(stage, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                } else {   // keep the saved originals, out of the stage (the next update clears that)
+                    string kept = Path.Combine(root, ".ap-update-kept-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture));
+                    try { Directory.Move(backup, kept); backup = kept; } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                    Note(root, "update to " + version + " failed: " + error.Message + "; could not put back " + String.Join(", ", stuck) + " (the originals are in " + backup + ")");
+                }
+                if (!quiet) {
+                    MessageBox.Show(stuck.Count == 0
+                        ? "The update could not be finished: " + error.Message + "\n\nAP Mod Launcher is unchanged and starts again now."
+                        : "The update could not be finished: " + error.Message + "\n\nSome files could not be put back; their originals are in " + backup + ". Download the newest AP Mod Launcher from GitHub if it does not start.",
+                        "AP Mod Launcher", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    Relaunch(root, exe);
+                }
+                return 1;
+            }
+            try { Directory.Delete(stage, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            if (!quiet) Relaunch(root, exe);
+            return 0;
+        }
+
+        static void Relaunch(string root, string exe) {
+            try { Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true, WorkingDirectory = root }); }
+            catch (Exception error) { Note(root, "could not start the launcher again: " + error.Message); }
+        }
     }
 
     // Runs `python -m ap_modding.launcher_api ...` and reads its LOG / RESULT / FAIL lines.
@@ -219,6 +359,7 @@ namespace ApModding.Launcher {
         bool patchAvailable, patchChecked, checkingPatch;   // the Azur EN Patch (english_dll.py)
         string englishNote = "", patchNote = "", patchFolder = "", patchMessage = "";
         string englishStatus = "";   // what became of the Azur EN Patch at the last start
+        string updateVersion;   // a newer launcher this copy can update itself to (selfupdate.py)
         Dictionary<string, object> lastResult;   // the answer of the last Run
         bool watching, seen;      // started from here: put the originals back when the game closes
         bool closeNow;            // closing after the originals were put back
@@ -305,6 +446,12 @@ namespace ApModding.Launcher {
                 await CheckPatch(false);
             };
             Element<Button>("PatchUpdate").Click += async (s, e) => await CheckPatch(true);
+            Element<Button>("UpdateButton").Click += async (s, e) => await UpdateLauncher();
+            Element<Button>("CheckUpdates").Click += async (s, e) => await CheckLauncherUpdate(true);
+            var autoUpdate = Toggle("AutoUpdateToggle");
+            autoUpdate.IsChecked = settings.AutoUpdate;
+            autoUpdate.Checked += (s, e) => { settings.AutoUpdate = true; Save(); };
+            autoUpdate.Unchecked += (s, e) => { settings.AutoUpdate = false; Save(); };
             Element<Button>("PatchFolder").Click += (s, e) => OpenFolder(patchFolder);
             Element<ComboBox>("CharacterChoice").SelectionChanged += (s, e) => {
                 var item = Element<ComboBox>("CharacterChoice").SelectedItem as ComboBoxItem;
@@ -362,6 +509,7 @@ namespace ApModding.Launcher {
                 var state = await Backend.Run(new List<string> { "state" }, null);
                 Fill(state, true);
                 if (Toggle("EnglishToggle").IsChecked == true && Element<RadioButton>("EnglishDll").IsChecked == true) { var check = CheckPatch(false); }   // in the background
+                if (settings.AutoUpdate) { var newer = CheckLauncherUpdate(false); }   // in the background
                 if (installed != null) {
                     if (Backend.GameRunning()) { watching = true; seen = true; startedAt = DateTime.Now; }
                     else {
@@ -418,6 +566,7 @@ namespace ApModding.Launcher {
 
         void Fill(Dictionary<string, object> state, bool first) {
             Element<TextBox>("GamePath").Text = Backend.Text(state, "game");
+            Text("VersionText", "This is version " + Backend.Text(state, "version") + ".");
             Text("GameLabel", Backend.Text(state, "game"));
             installed = state.ContainsKey("installed") ? state["installed"] as Dictionary<string, object> : null;
             englishAvailable = Backend.Text(state, "english") == "True";
@@ -451,6 +600,49 @@ namespace ApModding.Launcher {
             bool same = list.Count == edits.Count && list.Zip(edits, (a, b) => a.Name == b.Name && a.Summary == b.Summary && a.Source == b.Source && a.Modified == b.Modified).All(x => x);
             if (!same || first) BuildEditRows(list);
             UpdateState();
+        }
+
+        // A newer launcher on GitHub: a banner with an Update button (selfupdate.py). In the
+        // background at start (Settings: Launcher updates), or from Settings > Check now.
+        async Task CheckLauncherUpdate(bool manual) {
+            if (preview) return;
+            if (manual) Text("UpdateStatus", "Looking for a new version…");
+            try {
+                var result = await Backend.Run(new List<string> { "update-check" }, null);
+                bool newer = Backend.Text(result, "available") == "True";
+                ShowUpdate(newer && Backend.Text(result, "installable") == "True" ? Backend.Text(result, "version") : null);
+                if (manual) Text("UpdateStatus", updateVersion != null ? "Version " + updateVersion + " is out: press Update at the top."
+                    : newer ? "Version " + Backend.Text(result, "version") + " is out, but this copy cannot update itself: download it from GitHub."
+                    : "This is the newest version.");
+            } catch (Exception error) {
+                Backend.Log("update-check: " + error.Message);
+                if (manual) Text("UpdateStatus", "Could not look for a new version: " + error.Message);
+            }
+        }
+
+        // The banner at the top: the version this copy can update to, or null (hidden).
+        public void ShowUpdate(string version) {
+            updateVersion = version;
+            Element<FrameworkElement>("UpdateBanner").Visibility = version != null ? Visibility.Visible : Visibility.Collapsed;
+            if (version != null) Text("UpdateText", "Version " + version + " is out");
+        }
+
+        async Task UpdateLauncher() {
+            if (busy || updateVersion == null) return;
+            if (Backend.GameRunning()) {
+                MessageBox.Show(Window, "Close the game first. The launcher puts the original game files back when the game closes; it updates after that.", "Update AP Mod Launcher", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+            if (MessageBox.Show(Window, "Update AP Mod Launcher to version " + updateVersion + "?\n\nThe launcher downloads the update, closes and starts again updated, usually within a minute. Your edits, characters and settings stay as they are.", "Update AP Mod Launcher", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+            if (!await Run("UPDATING THE LAUNCHER", new List<string> { "update-prepare" }, "UPDATE READY")) return;
+            if (Backend.Text(lastResult, "ready") != "True") { Element<FrameworkElement>("UpdateBanner").Visibility = Visibility.Collapsed; return; }
+            try {
+                SelfUpdate.Start(Backend.Root);
+                closeNow = true;
+                Window.Close();
+            } catch (Exception error) {
+                MessageBox.Show(Window, "The update could not start: " + error.Message, "Update AP Mod Launcher", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
         }
 
         // The Azur EN Patch's part of a state: is a release on this PC, its credits and folder.

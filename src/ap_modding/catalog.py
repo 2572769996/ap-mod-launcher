@@ -21,6 +21,7 @@ CREATE TABLE bundle (id INTEGER PRIMARY KEY, src TEXT, pack TEXT, offset INTEGER
 CREATE TABLE path (path TEXT, bundle INTEGER);
 CREATE TABLE cab (cab TEXT PRIMARY KEY, bundle INTEGER);
 CREATE TABLE pack (name TEXT PRIMARY KEY, size INTEGER, crc INTEGER);
+CREATE TABLE packfile (name TEXT PRIMARY KEY, size INTEGER);
 CREATE INDEX path_path ON path(path);
 """
 
@@ -71,6 +72,8 @@ def build(index_jsonl: Path, install: GameInstall, out: Path) -> dict[str, int]:
                 skipped += 1
                 continue
             db.execute("INSERT OR IGNORE INTO pack VALUES (?, ?, ?)", (name, *live[name]))
+            if "file_size" in rec:  # the file as read (indexer.catalog_current compares it)
+                db.execute("INSERT OR IGNORE INTO packfile VALUES (?, ?)", (name, rec["file_size"]))
             if "error" in rec:
                 skipped += 1
                 continue

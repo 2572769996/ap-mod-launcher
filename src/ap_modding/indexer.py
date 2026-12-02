@@ -10,6 +10,7 @@ from __future__ import annotations
 import collections
 import json
 import multiprocessing
+import os
 import re
 import struct
 import sys
@@ -85,6 +86,7 @@ def _scan(job: tuple[str, str, str, int, int]) -> list[dict]:
             "pack": Path(path).name,
             "pack_size": pack_size,
             "pack_crc": pack_crc,
+            "file_size": len(raw),  # the file as read: an update can replace it later
             "offset": off,
             "size": size,
         }
@@ -147,8 +149,31 @@ def pack_jobs(
     return jobs
 
 
+def pack_file_sizes(install: GameInstall) -> dict[str, int]:
+    """Pack stem -> the size of its original file (the backup copy while a mod is installed),
+    from the folder listings (no file is opened, so this is quick enough for every check)."""
+    from ap_modding.installer import BACKUP_DIR, original_path
+
+    patched = (install.root / BACKUP_DIR / "index.json").exists()  # else: all are originals
+    sizes = {}
+    for folder in (
+        install.data_dir / "StreamingAssets/.res/default_package",
+        install.bundle_dir("default"),
+    ):
+        if not folder.is_dir():
+            continue
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if entry.name.endswith(".r") and entry.is_file():
+                    path = Path(entry.path)
+                    original = original_path(install, path) if patched else path
+                    size = entry.stat().st_size if original == path else original.stat().st_size
+                    sizes[path.stem] = size
+    return sizes
+
+
 def indexed_packs(index: Path) -> dict[str, dict]:
-    """The signatures and bundle layouts represented by each pack in an index."""
+    """The signatures, bundle layouts and file sizes represented by each pack in an index."""
     found = {}
     if index.exists():
         with index.open(encoding="utf-8") as fh:
@@ -156,8 +181,11 @@ def indexed_packs(index: Path) -> dict[str, dict]:
                 rec = json.loads(line)
                 name = Path(rec["pack"]).stem
                 state = found.setdefault(
-                    name, {"signatures": set(), "legacy": False, "layout": set()}
+                    name,
+                    {"signatures": set(), "legacy": False, "layout": set(), "file_sizes": set()},
                 )
+                if "file_size" in rec:
+                    state["file_sizes"].add(rec["file_size"])
                 if "pack_size" in rec and "pack_crc" in rec:
                     state["signatures"].add((rec["pack_size"], rec["pack_crc"]))
                 else:
@@ -168,20 +196,36 @@ def indexed_packs(index: Path) -> dict[str, dict]:
 
 
 def reconcile_index(
-    index: Path, current: dict[str, tuple[tuple[int, int], frozenset]]
+    index: Path,
+    current: dict[str, tuple[tuple[int, int], frozenset]],
+    sizes: dict[str, int] | None = None,
 ) -> set[str]:
     """Keep current packs, migrate legacy records, and remove changed/retired packs.
 
     Returns pack stems that need no scan. A legacy index can be migrated without reading
     game payloads when its complete bundle layout still matches the current manifest.
+    `sizes` (pack_file_sizes): a pack is kept only while its file is the one that was read.
+    An update can replace a pack under the same name, and right after one the file can still
+    be the old one while the manifest is new: the game downloads it on its next start, and
+    then it is read again. Records from before file sizes were kept count when the file has
+    the size the manifest lists, and get it added.
     """
     indexed = indexed_packs(index)
     keep = set()
     migrate = set()
+    add_size = set()
     for name, (signature, layout) in current.items():
         old = indexed.get(name)
         if old is None:
             continue
+        if sizes is not None:
+            if old["file_sizes"]:
+                if old["file_sizes"] != {sizes.get(name)}:
+                    continue
+            elif sizes.get(name) != signature[0]:
+                continue
+            else:
+                add_size.add(name)
         signatures = old["signatures"]
         if not old["legacy"] and signatures == {signature}:
             keep.add(name)
@@ -190,7 +234,8 @@ def reconcile_index(
             migrate.add(name)
     if not index.exists():
         return keep
-    unchanged = set(indexed) == keep and not migrate
+    add_size &= keep
+    unchanged = set(indexed) == keep and not migrate and not add_size
     if unchanged:
         return keep
     temporary = index.with_suffix(index.suffix + ".tmp")
@@ -203,6 +248,8 @@ def reconcile_index(
             if name in migrate:
                 signature, _ = current[name]
                 rec["pack_size"], rec["pack_crc"] = signature
+            if name in add_size:
+                rec["file_size"] = sizes[name]
             out.write(json.dumps(rec, ensure_ascii=False) + "\n")
     temporary.replace(index)
     return keep
@@ -215,7 +262,7 @@ def index_game(install: GameInstall, index: Path, log=print, workers: int = 0) -
 
     workers = workers or max(4, (os.cpu_count() or 8) - 2)
     current = _manifest_pack_state(install)
-    done = reconcile_index(index, current)
+    done = reconcile_index(index, current, pack_file_sizes(install))
     jobs = [j for j in pack_jobs(install, current) if Path(j[1]).stem not in done]
     if not jobs:
         return 0
@@ -249,7 +296,9 @@ def index_game(install: GameInstall, index: Path, log=print, workers: int = 0) -
 
 def catalog_current(install: GameInstall, catalog_path: Path) -> bool:
     """True when the catalog describes exactly the packs the game has today: none missing
-    (new in an update) and none left over (removed or replaced by an update)."""
+    (new in an update), none left over (removed or replaced by an update) and each one read
+    from the file that is there now (an update can replace a pack under the same name, and
+    the game can download it after the catalog was made)."""
     import sqlite3
 
     from ap_modding.catalog import current_manifest
@@ -265,17 +314,11 @@ def catalog_current(install: GameInstall, catalog_path: Path) -> bool:
         db = sqlite3.connect(f"file:{catalog_path}?mode=ro", uri=True)
         try:
             known = {name: (size, crc) for name, size, crc in db.execute("SELECT * FROM pack")}
+            files = dict(db.execute("SELECT name, size FROM packfile"))
         finally:
             db.close()
-    except sqlite3.DatabaseError:  # empty or damaged (e.g. an interrupted first start)
+    except sqlite3.DatabaseError:  # empty, damaged, or made before file sizes were kept
         return False
-    on_disk = {
-        path.stem
-        for folder in (
-            install.data_dir / "StreamingAssets/.res/default_package",
-            install.bundle_dir("default"),
-        )
-        for path in folder.glob("*.r")
-    }
-    expected = {name: signature for name, signature in live.items() if name in on_disk}
-    return known == expected
+    sizes = pack_file_sizes(install)  # also: which packs are on disk
+    expected = {name: signature for name, signature in live.items() if name in sizes}
+    return known == expected and files == {name: sizes[name] for name in expected}

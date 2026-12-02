@@ -49,8 +49,8 @@ class GitHub:
 
     def request(self, method: str, path: str, data=None, content_type="application/json"):
         body = None
-        if data is not None:
-            body = json.dumps(data).encode() if content_type == "application/json" else data
+        if data is not None:  # a file's bytes as they are (also a .json asset), else JSON
+            body = data if isinstance(data, (bytes, bytearray)) else json.dumps(data).encode()
         request = urllib.request.Request(
             path if path.startswith("https://") else "https://api.github.com" + path,
             data=body,
@@ -97,21 +97,25 @@ def verify_release(api: GitHub, tag: str, assets: list[Path]) -> dict:
 
 
 def publish(api: GitHub, tag: str, title: str, notes: str, assets: list[Path]) -> dict:
-    release = api.release(tag)
-    payload = {
-        "tag_name": tag,
-        "name": title,
-        "body": notes,
-        "draft": False,
-        "prerelease": False,
-        "make_latest": "true",
-    }
+    """A new release stays a draft until every asset is up: the launchers' update check
+    (selfupdate.py) only sees published releases, so nobody gets a half-uploaded one."""
+    release = api.release(tag) or next(
+        (
+            r
+            for r in api.request("GET", f"/repos/{api.repo}/releases?per_page=100") or []
+            if r.get("draft") and r.get("tag_name") == tag
+        ),
+        None,
+    )  # a draft left by an earlier, interrupted run
+    payload = {"tag_name": tag, "name": title, "body": notes, "prerelease": False}
     if release:
         release = api.request(
             "PATCH", f"/repos/{api.repo}/releases/{release['id']}", payload
         )
     else:
-        release = api.request("POST", f"/repos/{api.repo}/releases", payload)
+        release = api.request(
+            "POST", f"/repos/{api.repo}/releases", {**payload, "draft": True}
+        )
     existing = {asset["name"]: asset for asset in release.get("assets", [])}
     for path in assets:
         if path.name in existing:
@@ -122,6 +126,11 @@ def publish(api: GitHub, tag: str, title: str, notes: str, assets: list[Path]) -
         content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
         upload = f"https://uploads.github.com/repos/{api.repo}/releases/{release['id']}/assets?{query}"
         api.request("POST", upload, path.read_bytes(), content_type)
+    api.request(
+        "PATCH",
+        f"/repos/{api.repo}/releases/{release['id']}",
+        {"draft": False, "make_latest": "true"},
+    )
     return verify_release(api, tag, assets)
 
 

@@ -1,3 +1,3 @@
 """Release identity shared by the runtime and build/publish tools."""
 
-VERSION = "0.9.21"
+VERSION = "0.9.22"

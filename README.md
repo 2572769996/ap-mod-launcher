@@ -12,10 +12,16 @@ for Windows 10/11. Extract it to a writable folder and run `AP Mod Launcher.exe`
 Python, a portable Blender, the editor, and both English translations are included.
 Characters are built from your installed game; no game models are distributed.
 
-When updating, extract the new release temporarily and drag the existing launcher folder
-onto `Update existing install.bat`. Only changed program files are replaced. Everything
-under `workspace`—prepared characters, edits, mods, presets, backgrounds, and settings—is
-preserved.
+From 0.9.22 on, the launcher updates itself. When a new release is out, a banner at the top
+shows **Update**. Press it to download only the changed program files, check every file and
+restart. The launcher's check asks GitHub for the latest release and sends nothing about
+you. You can switch the check off under Settings > Launcher updates.
+
+To update 0.9.21 or older, extract the new release to a temporary folder. Then drag the
+existing launcher folder onto `Update existing install.bat`.
+
+Either way, only changed program files are replaced. Everything under `workspace` is
+preserved: prepared characters, edits, mods, presets, backgrounds and settings.
 
 ## What it does
 

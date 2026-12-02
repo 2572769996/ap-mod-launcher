@@ -12,6 +12,8 @@ line (or `FAIL <message>` and exit code 1), so any front end can drive it:
   python -m ap_modding.launcher_api characters # characters that can be edited
   python -m ap_modding.launcher_api edit --id 108001 --skin 04_cloth_014 [--file X.blend]
   python -m ap_modding.launcher_api english-update   # newest Azur EN Patch release
+  python -m ap_modding.launcher_api update-check     # is a newer launcher out?
+  python -m ap_modding.launcher_api update-prepare   # download and check it (selfupdate.py)
 
 Edits and the launcher's own English translation are patched into the game files (with
 backup) before the game starts, and the game is started normally. The other English choice,
@@ -680,6 +682,8 @@ def main(argv=None) -> int:
             "setup",
             "check-game",
             "english-update",
+            "update-check",
+            "update-prepare",
         ],
     )
     parser.add_argument("--mods", nargs="*", default=[])
@@ -709,6 +713,16 @@ def main(argv=None) -> int:
 
         if args.command == "check-game":
             print("RESULT " + json.dumps(check_game(args.file)), flush=True)
+            return 0
+        if args.command in ("update-check", "update-prepare"):  # no game needed
+            from ap_modding import selfupdate
+            from ap_modding.version import VERSION
+
+            if args.command == "update-check":
+                result = selfupdate.check(REPO, VERSION)
+            else:
+                result = selfupdate.prepare(REPO, VERSION, log)
+            print("RESULT " + json.dumps(result), flush=True)
             return 0
         install = GameInstall.discover()
         if args.command == "state":

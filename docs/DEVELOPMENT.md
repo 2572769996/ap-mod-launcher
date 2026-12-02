@@ -172,6 +172,44 @@ launcher does:
 puts the original files back (and does so at its next start if it was closed while the game
 ran). Update the game only with the official launcher, never while it runs from here.
 
+**Packs the game has not downloaded yet.** A resource update can replace a pack under the
+same name. The new manifest is on disk at once, but the game downloads some of the new
+packs only at its next start. Until then the file in `BundleFiles` is the old one.
+
+- `PatchSet.splice` checks each pack's size and CRC32 against the original manifest's pack
+  record before splicing. A pack that does not match raises `GameNotUpdated`, which says
+  how to let the game finish its download.
+- The index records each pack file's size (`file_size`, catalog table `packfile`).
+  `reconcile_index` and `catalog_current` therefore read a pack again once the game has
+  replaced it.
+- `splice_pack` accepts bytes that no bundle refers to (gaps) and leaves them out.
+
+**Launcher updates** (`src/ap_modding/selfupdate.py`, `SelfUpdate` in `launcher/App.cs`):
+
+1. At start (Settings > Launcher updates, on by default) `launcher_api update-check` asks
+   `api.github.com/repos/ph1-st/ap-mod-launcher/releases/latest` for the newest release. It
+   sends no account and no personal data. A newer version shows the **Update** banner. Only
+   an installed release (one with `release.json`) can update itself.
+2. **Update** runs `update-prepare`. It loads the new release's file list
+   (`AP-Mod-Launcher-<v>-release.json`) and compares it with the installed `release.json`.
+   A listed file that is missing or has another size on disk counts as changed.
+3. It downloads `-update.zip`, which holds every program file except `python/` and
+   `blender/app/`. When one of those runtimes changed it downloads the full zip instead.
+4. It unpacks only the changed files into `.ap-update/files`, checks each file's size and
+   SHA-256 against the list, and writes `.ap-update/plan.json` (files to place, files to
+   retire). The program and the workspace are not touched. A failure removes
+   `.ap-update`.
+5. The launcher copies its exe to `%TEMP%`, starts the copy with
+   `--apply-update <root> <pid>` and closes.
+6. The copy waits for the launcher to exit, then moves every target into
+   `.ap-update/backup` and the staged file into place, checking the hash again. It retires
+   obsolete files the same way and replaces `release.json` last. Locked files are retried
+   for 10 s.
+7. On any failure it undoes every step in reverse and starts the old launcher. If a file
+   cannot be put back, the originals are kept in `.ap-update-kept-<time>`. On success it
+   deletes the stage and starts the new launcher. Either way it notes the result in
+   `launcher.log`. `--quiet` (tests) skips the message and the restart.
+
 ### Release
 
 ```powershell
@@ -182,6 +220,26 @@ One folder with the launcher, a standalone Python with the dependencies, the mod
 editor scripts, a portable Blender, the English translation and `tools\release\README.txt`.
 No character models or other game assets: the first start indexes the player's own game
 (`launcher_api setup`) and each character is built from it on its first Edit.
+
+The build writes three files to `dist`:
+
+- `AP-Mod-Launcher-<v>.zip`: the full release.
+- `AP-Mod-Launcher-<v>-update.zip`: everything except `python/` and `blender/app/`, for the
+  launcher's own updates.
+- `AP-Mod-Launcher-<v>-release.json`: the release's file list.
+
+The Python runtime is pinned (`PYTHON`, `RUNTIME` in `build_release.py`), and the build
+strips the per-build `Scripts\*.exe` launchers. As a result `python/` stays byte for byte
+the same between releases and updates use the small zip. Change the pins only on purpose:
+the next update then downloads the full zip once. Publish all three files, in this order:
+
+```powershell
+python tools\publish_release.py --asset dist\AP-Mod-Launcher-<v>-release.json `
+  --asset dist\AP-Mod-Launcher-<v>-update.zip --asset dist\AP-Mod-Launcher-<v>.zip
+```
+
+`publish_release.py` keeps a new release as a draft until every file is uploaded. The
+launchers' update check only sees published releases.
 
 The older Tk launcher is still there: `apmod gui`. Tick the model mods and,
 optionally, **English** (the community English patch by acedus and phist_,

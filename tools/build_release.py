@@ -36,7 +36,28 @@ BLENDER_SCRIPTS = (
     "validate_character.py",
 )
 BLENDER_SKIP = ("blender.pdb",)  # debug symbols (blender.exe links every DLL: keep them)
-DEPENDENCIES = ("numpy>=1.26", "pycryptodome>=3.20", "UnityPy>=1.25.4,<2")
+# The bundled runtime, pinned so that it stays byte for byte the same from release to
+# release: the launcher's updates then only download the update zip (no python/ in it).
+# Change these only on purpose (an update after that downloads the full zip once).
+PYTHON = "3.13.16"
+RUNTIME = (
+    "numpy==2.5.5",
+    "pycryptodome==4.7.0",
+    "UnityPy==1.25.4",
+    "archspec==0.2.8",
+    "astc-encoder-py==0.1.12",
+    "attrs==26.1.0",
+    "brotli==1.2.1",
+    "etcpak==0.9.15",
+    "fmod-toolkit==0.1.3",
+    "fsspec==2026.9.0",
+    "lz4==4.4.5",
+    "pillow==13.0.0",
+    "pyfmodex==0.7.2",
+    "texture2ddecoder==1.0.6",
+    "tpk-ar==0.2.4",
+)
+RUNTIMES = ("python/", "blender/app/")  # not in the update zip (selfupdate.py)
 LAUNCHER_FILES = (  # the launcher's source ships with it (GNU AGPLv3, launcher/LICENSE)
     "App.cs",
     "Overlay.cs",
@@ -76,8 +97,8 @@ def run(*cmd: str) -> str:
 
 def copy_python(out: Path) -> None:
     """A relocatable CPython 3.13 (python-build-standalone, via uv) with the dependencies."""
-    run("uv", "python", "install", "3.13")
-    exe = Path(run("uv", "python", "find", "--managed-python", "--no-project", "3.13"))
+    run("uv", "python", "install", PYTHON)
+    exe = Path(run("uv", "python", "find", "--managed-python", "--no-project", PYTHON))
     if "uv" not in exe.parts or exe.parent.name == "Scripts":
         raise RuntimeError(f"expected uv's standalone Python, got {exe}")
     shutil.copytree(exe.parent, out, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
@@ -86,8 +107,18 @@ def copy_python(out: Path) -> None:
         marker.unlink()
     run(
         "uv", "pip", "install", "--break-system-packages", "--python", str(out / "python.exe"),
-        *DEPENDENCIES,
+        *RUNTIME,
     )  # fmt: skip
+    # the packages' command-line launchers hold this build's folder in them (so they changed
+    # with every release); the tools never use them
+    for launcher in (out / "Scripts").glob("*.exe"):
+        launcher.unlink()
+    for record in (out / "Lib" / "site-packages").glob("*.dist-info/RECORD"):
+        lines = record.read_text(encoding="utf-8").splitlines(keepends=True)
+        record.write_text(
+            "".join(line for line in lines if not line.startswith("../../Scripts/")),
+            encoding="utf-8",
+        )
     site = out / "Lib" / "site-packages"
     for package in ("fmod_toolkit", "pyfmodex"):  # FMOD's library: not ours to ship, never used
         shutil.rmtree(site / package, ignore_errors=True)
@@ -291,17 +322,35 @@ def build(version: str, blender: Path, dist: Path = REPO / "dist") -> Path:
 
     print("zip")
     archive = dist / f"{name}.zip"
+    write_zip(root, name, archive)
+    print(f"{archive} ({archive.stat().st_size / 2**20:.0f} MB)")
+    # for the launcher's own updates (selfupdate.py): every program file but the runtimes
+    # (the files release.json lists; never the workspace), and the release's file list on
+    # its own
+    update = dist / f"{name}-update.zip"
+    write_zip(
+        root,
+        name,
+        update,
+        lambda rel: not rel.startswith((*RUNTIMES, "workspace/")) and rel != "release.json",
+    )
+    print(f"{update} ({update.stat().st_size / 2**20:.0f} MB)")
+    shutil.copy2(root / "release.json", dist / f"{name}-release.json")
+    return archive
+
+
+def write_zip(root: Path, name: str, archive: Path, keep=lambda relative: True) -> None:
+    """Zip the release folder under `name/`; `keep(path)` (posix, relative) picks files."""
     archive.unlink(missing_ok=True)
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         for path in sorted(root.rglob("*")):
-            arc = Path(name) / path.relative_to(root)
+            relative = path.relative_to(root).as_posix()
+            arc = f"{name}/{relative}"
             if path.is_dir():
-                if not any(path.iterdir()):
-                    zf.writestr(str(arc).replace("\\", "/") + "/", "")
-            else:
+                if not any(path.iterdir()) and keep(relative + "/"):
+                    zf.writestr(arc + "/", "")
+            elif keep(relative):
                 zf.write(path, arc)
-    print(f"{archive} ({archive.stat().st_size / 2**20:.0f} MB)")
-    return archive
 
 
 def main() -> int:

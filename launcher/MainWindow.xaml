@@ -136,6 +136,15 @@
       </Border>
     </Grid>
 
+    <!-- Top: a newer launcher is out (App.cs CheckLauncherUpdate). -->
+    <Border x:Name="UpdateBanner" Visibility="Collapsed" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,26,166,0" CornerRadius="18" Background="#E0132130" BorderBrush="#99E2CE9F" BorderThickness="1" Padding="14,3,4,3">
+      <StackPanel Orientation="Horizontal">
+        <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE896;" FontSize="13" Foreground="#E2CE9F" VerticalAlignment="Center" Margin="0,0,8,0"/>
+        <TextBlock x:Name="UpdateText" Text="A new version is out" FontSize="12" Foreground="#F0EEE6" VerticalAlignment="Center"/>
+        <Button x:Name="UpdateButton" Content="Update" FontSize="12" Padding="12,5" Margin="12,0,0,0" Foreground="#142C3C" Background="#E2CE9F" BorderThickness="0" Cursor="Hand" ToolTip="Download the new version; the launcher restarts updated (your workspace stays as it is)"/>
+      </StackPanel>
+    </Border>
+
     <!-- Right: the edits to load and the options for every one of them. -->
     <Border x:Name="EditsPanel" HorizontalAlignment="Right" VerticalAlignment="Stretch" Width="380" Margin="0,84,22,118" CornerRadius="12" Background="#D90E1B28" BorderBrush="#4D8DA2AF" BorderThickness="1" Padding="22,16,16,14">
       <Grid>
@@ -245,6 +254,11 @@
                 <Button x:Name="PatchUpdate" Content="Check for update" Margin="0,0,4,0" Padding="9,8" ToolTip="Ask kowa-lski's GitLab for a newer signed release"/>
                 <Button x:Name="PatchFolder" Grid.Column="1" Content="Licence and source" Margin="4,0,0,0" Padding="9,8" ToolTip="The patch as published: its licence, source code and notices"/>
               </Grid>
+              <TextBlock Text="Launcher updates" Style="{StaticResource FieldLabel}"/>
+              <TextBlock x:Name="VersionText" FontSize="11" Foreground="#93A6B3" TextWrapping="Wrap"/>
+              <ToggleButton x:Name="AutoUpdateToggle" Style="{StaticResource Switch}" Margin="0,4,0,0" Content="Look for a new version when the launcher starts" ToolTip="Asks GitHub (ph1-st/ap-mod-launcher) for the latest release; nothing about you is sent"/>
+              <Button x:Name="CheckUpdates" Content="Check now" Margin="0,8,0,0" Padding="9,8"/>
+              <TextBlock x:Name="UpdateStatus" FontSize="11" Foreground="#C0CCD5" TextWrapping="Wrap" Margin="0,6,0,0"/>
               <Grid x:Name="BackgroundHeader" Margin="0,20,0,8">
                 <TextBlock Text="Backgrounds" FontSize="12" Foreground="#C7C6C0" VerticalAlignment="Center"/>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">

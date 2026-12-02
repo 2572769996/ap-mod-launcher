@@ -19,13 +19,24 @@ FIRST START
    launcher shows how far it is).
 
 
-UPDATING WITHOUT REBUILDING YOUR LIBRARY
+UPDATING THE LAUNCHER
+The launcher updates itself. When a new version is out, a banner at the top of the
+launcher says so. Press Update. The launcher then:
+- downloads only the program files that changed and checks every one;
+- closes, puts the files in place and starts again, usually within a minute.
+If anything goes wrong, nothing is changed. The workspace folder is never touched: it
+holds your prepared characters, edits, mods, presets, backgrounds and settings. A
+game-file scan or character rebuild only happens when the game itself changed.
+Settings > Launcher updates shows your version. There you can switch off the check at
+start, or press Check now. The check asks GitHub (github.com/ph1-st/ap-mod-launcher) for
+the latest release and sends nothing about you.
+
+To update by hand instead (for example from 0.9.21 or older, which cannot update
+themselves):
 1. Extract the new release to a temporary folder and close AP Mod Launcher.
 2. Drag your existing AP Mod Launcher folder onto "Update existing install.bat" in the
    new folder.
-3. Only changed program files are replaced. The complete workspace folder—including
-   prepared characters, edits, mods, presets, backgrounds and settings—is preserved.
-   A game-file scan or character rebuild only happens when the game itself changed.
+3. Only changed program files are replaced; the workspace folder is preserved.
 
 
 EDIT A CHARACTER
@@ -79,6 +90,12 @@ press Start): it reads the new game files and builds new and changed characters 
 usually in a minute or two. Your edits are applied to the new models. The launcher's
 English translation is made for one game version; after an update it is skipped until a
 new translation is available. The Azur EN Patch checks the game version itself.
+If the launcher says the game has not finished updating, the game still has to download
+some of its files. It does that the next time it starts:
+1. Switch off your edits and the English translation.
+2. Press Start, or start the game from the official launcher.
+3. Wait at the title screen until the download is done, then close the game.
+4. Switch your edits and the translation on again and press Start.
 
 
 PERFORMANCE OVERLAY

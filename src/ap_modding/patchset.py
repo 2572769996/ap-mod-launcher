@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import zlib
 from pathlib import Path
 
 from ap_modding import unitycn
@@ -12,7 +13,21 @@ from ap_modding.installation import GameInstall
 from ap_modding.installer import original_path
 from ap_modding.metadata import decode_global_metadata, recover_bundle_key
 from ap_modding.unity_access import UNITY3D_SIGNATURE
-from ap_modding.yoo_manifest import splice_pack
+from ap_modding.yoo_manifest import Manifest, splice_pack
+
+
+class GameNotUpdated(RuntimeError):
+    """A game file that is not the version the game's catalog lists: right after a game
+    update the catalog is new while some packs are still the old ones (an update replaces a
+    pack under the same name), and the game downloads them on its next start."""
+
+    def __init__(self, path: Path):
+        super().__init__(
+            f"The game has not finished updating: {path.name} is not yet the version the "
+            "game lists. Switch off your edits and the English translation, press Start (or "
+            "start the game from the official launcher), wait at the title screen until its "
+            "download is done, close the game, then switch them on and press Start again."
+        )
 
 
 class PatchSet:
@@ -22,6 +37,7 @@ class PatchSet:
         self.manifests: dict[Path, bytes] = {}  # catalog -> working copy
         self.owners: dict[Path, str] = {}  # target -> which change wrote it
         self.notes: list[str] = []
+        self._listed: dict[Path, dict] = {}  # catalog -> its packs' (size, CRC32)
 
     def manifest(self, path: Path) -> bytes:
         if path not in self.manifests:
@@ -36,13 +52,17 @@ class PatchSet:
     def splice(
         self, manifest_path: Path, pack_path: Path, replacements: dict[int, bytes], owner: str
     ):
-        """Replace bundles (keyed by original offset) in a pack and update the catalog."""
+        """Replace bundles (keyed by original offset) in a pack and update the catalog. The
+        pack must be the one the game's catalog lists (GameNotUpdated otherwise)."""
         self._claim(pack_path, owner)
+        pack = original_path(self.install, pack_path).read_bytes()
+        if manifest_path not in self._listed:  # the original catalog, not the working copy
+            original = original_path(self.install, manifest_path).read_bytes()
+            self._listed[manifest_path] = Manifest.parse(original).pack_fingerprints()
+        if self._listed[manifest_path].get(pack_path.stem) != (len(pack), zlib.crc32(pack)):
+            raise GameNotUpdated(pack_path)
         new_pack, new_manifest = splice_pack(
-            self.manifest(manifest_path),
-            pack_path.stem,
-            original_path(self.install, pack_path).read_bytes(),
-            replacements,
+            self.manifest(manifest_path), pack_path.stem, pack, replacements
         )
         self.files[pack_path] = new_pack
         self.manifests[manifest_path] = new_manifest

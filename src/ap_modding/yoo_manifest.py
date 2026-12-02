@@ -143,14 +143,14 @@ def splice_pack(
 ) -> tuple[bytes, bytes]:
     """Rebuild a pack with some bundles replaced (keyed by their original offset) and
     return (new pack, new manifest). Bundle offsets/sizes/CRCs and the pack's size/CRC
-    are rewritten; nothing else in the manifest changes."""
+    are rewritten; nothing else in the manifest changes. The bundles are written back to
+    back: bytes of the pack that no bundle of the manifest refers to are left out."""
     import zlib
 
     parsed = Manifest.parse(manifest)
     index = parsed.pack_index(pack_stem)
     rows = parsed.bundles_in_pack(index)
-    covered = sum(size for _, size, _ in rows)
-    if rows[0][0] != 0 or covered != len(pack):
+    if not rows or any(offset < 0 or offset + size > len(pack) for offset, size, _ in rows):
         raise ValueError(f"pack {pack_stem}: manifest layout does not match the file")
     unknown = set(replacements) - {offset for offset, _, _ in rows}
     if unknown:
