@@ -57,10 +57,13 @@ In Blender, install `blender\ap_mod_tools.py` (Preferences > Add-ons > Install
 from Disk), open the .blend, press N and use the **AP Mod** tab:
 
 - **Chest / Butt / Belly / Body**: shape sliders. Chest: size (0 = flat to 2.2; the
-  **Larger** toggle allows more; below the game's size the breast flattens towards the
-  chest wall under it, measured straight out of the upright chest from what lies on the
-  body, and clothes keep their distance above the skin), softness, lift, depth, roundness,
-  fullness, spread, spacing, height.
+  **Larger** toggle allows more; below the game's size the breast shrinks towards the
+  chest wall under it: near 1 evenly in every direction, flattening more and more towards
+  0. The wall is measured straight out of the upright chest from what lies on the body: a
+  curved surface under the breast, the body's own surface around it. Clothes keep their
+  distance above the skin and layers keep their order, `keep_layers`), softness, lift,
+  depth, roundness (depth and roundness also shape a smaller breast), fullness, spread,
+  spacing, height.
   Belly: size, softness, apron, crease, navel, sag, width, height, fold height, roll and
   roll height. Butt: size, upper, lift. Hips, thighs (each thigh is the skin its own leg
   carries, so touching thighs never mix), waist. Sliders can be typed beyond their drag
@@ -69,9 +72,10 @@ from Disk), open the .blend, press N and use the **AP Mod** tab:
   Hair, ears and tails are never reshaped, loose cloth follows the body under it, small
   ornaments (bells, bows, talismans) move as one, and hanging pieces are pushed out of the
   grown body. `blender/validate_character.py` checks every slider on a character.
-- **Clothes**: skirt length (0.1 to 2; each skirt chain keeps its length above the
-  skirt's top edge and the game's skirt physics bones are scaled by the same per-bone
-  factors, `skirt_factors` in mod.json; a bell hanging on a skirt chain keeps its place),
+- **Clothes**: skirt length (0.1 to 2; the skirt is scaled from its top edge, so 0.1 leaves
+  a tenth of it, and nothing rises above that edge; the game's skirt physics bones are
+  scaled by the same per-bone factors, `skirt_factors` in mod.json; a bell hanging on a
+  skirt chain keeps its place),
   **Hide skirt** (Blender only, to watch the body move) and **Remove skirt / tail in game**
   (also when they are part of the outfit mesh). Sliders that cannot change the opened
   outfit are left out (`slider_shown`): skirt length without skirt chains of more than one

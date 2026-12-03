@@ -4,7 +4,7 @@ Run with Blender:
   blender --background CHARACTER.blend --python blender/validate_character.py -- ap_mod_tools.py
 
 Every control the capability UI exposes must move vertices, chest controls may only move
-outfit meshes, hair, ears and tails never move, ornaments move as one, the chest flattens
+outfit meshes, hair, ears and tails never move, ornaments move as one, the chest shrinks
 towards its wall without caving in, a shorter skirt never rises at its top, the thighs
 have no anchored spot and both change alike, every typed limit gives a finite shape, and
 every bundled game motion must produce a coherent pose.
@@ -119,6 +119,23 @@ try:
                 failures.append(f"{key}: moved {escaped} head/hair/accessory vertices")
         print(f"AP slider {key}: {total} vertices")
     reset()
+    if capabilities["chest_shape"]:  # Depth and Roundness also shape a smaller breast
+        for key, value in (("chest_shape", 2.0), ("chest_round", 1.0)):
+            reset()
+            scene.ap_chest_size = 0.5
+            mod.recompute()
+            before = snapshot()
+            setattr(scene, f"ap_{key}", value)
+            mod.recompute()
+            after = snapshot()
+            moved = sum(
+                int((np.linalg.norm(after[name] - points, axis=1) > 1e-4).sum())
+                for name, points in before.items()
+            )
+            if moved < 10:
+                failures.append(f"{key} at chest size 0.5: only {moved} vertices moved")
+            print(f"AP {key} at chest size 0.5: {moved} vertices")
+    reset()
     if capabilities["chest_shape"]:  # chest Size: 2.2 at most, unless Larger sizes is on
         scene.ap_chest_size = 3.0
         if abs(scene.ap_chest_size - mod.CHEST_MAX) > 1e-6:
@@ -139,8 +156,9 @@ try:
         print(f"AP chest Larger sizes: {moved} vertices")
         scene.ap_chest_large = False
         reset()
-        # below 1 the breast flattens towards the chest wall: nothing moves outward or goes
-        # below the wall, nothing outside the outfit moves
+        # below 1 the breast shrinks towards the chest wall: its points slide along the wall
+        # towards the breast's middle and come closer to it. No point ends further above the
+        # wall than it was, or below the wall, and nothing outside the outfit moves
         before = snapshot()
         walls = mod.chest_walls(mod.shaped_meshes(), mod.body_frames())
         for size in (0.5, mod.LIMITS["chest_size"][0]):
@@ -165,17 +183,22 @@ try:
                     for sel, _anchor in pieces["ornaments"].values() if pieces else ():
                         held[sel] = True
                     p0 = world(obj, before[obj.name])
-                    left = mod.smoothstep(-0.01, 0.01, p0[:, 0])  # as flatten_to_wall
+                    left = mod.smoothstep(-0.01, 0.01, p0[:, 0])  # as shrink_to_wall
                     share = left if side == "L" else 1 - left
-                    h0, x, y = m.coords(p0)
-                    h1 = m.coords(world(obj, after[obj.name]))[0]
-                    wall = mod._bilinear(w["wall"], w["cell"], w["span"], x, y)
-                    # points that flatten towards this side's wall alone (the 1 cm band in
+                    h0, x0, y0 = m.coords(p0)
+                    h1, x1, y1 = m.coords(world(obj, after[obj.name]))
+                    over0 = h0 - mod._bilinear(w["wall"], w["cell"], w["span"], x0, y0)
+                    over1 = h1 - mod._bilinear(w["wall"], w["cell"], w["span"], x1, y1)
+                    # points that shrink towards this side's wall alone (the 1 cm band in
                     # the middle goes towards both walls, each along its own direction)
-                    region = mod._bilinear(w["region"], w["cell"], w["span"], x, y) > 0.15
+                    region = mod._bilinear(w["region"], w["cell"], w["span"], x0, y0) > 0.15
                     region &= share > 0.99
-                    out += int(((h1 - h0 > 0.002) & region & ~held).sum())
-                    caved += int(((h1 < np.minimum(h0, wall) - 0.002) & region & ~held).sum())
+                    # 6 mm: the wall is sampled on an 8 mm grid, and a point sliding 1 cm along
+                    # it reads a few mm of that; keep_layers lifts each layer of a stack up to
+                    # 1 mm over the one under it (Chiyo's overlay: 5 mm). Caving in or bulging
+                    # out is centimetres
+                    out += int(((over1 - over0 > 0.006) & region & ~held).sum())
+                    caved += int(((over1 < np.minimum(over0, 0.0) - 0.006) & region & ~held).sum())
             finite = all(np.isfinite(points).all() for points in after.values())
             if abs(scene.ap_chest_size - size) > 1e-6 or moved < 10 or escaped or out or caved:
                 failures.append(
@@ -203,22 +226,17 @@ try:
                     failures.append(f"{case}: ornament {root} on {obj.name} changed shape")
     reset()
     # a shorter skirt shortens from where the skirt begins: its top never rises. The top is
-    # the whole skirt's, over every mesh and over the chains that share vertices (layers of
-    # one skirt): a layer that starts lower (an underskirt) moves up under the top as the
-    # skirt below the top shortens
+    # the whole skirt's (what hangs on its chains, their first bones included), over every
+    # mesh and over the chains that share vertices (layers of one skirt): a layer that
+    # starts lower (an underskirt) moves up under the top as the skirt below the top
+    # shortens
     if capabilities["skirt_length"]:
         pivots = mod.skirt_pivots(arm)
         before = snapshot()
         scene.ap_skirt_length = mod.SLIDERS["skirt_length"][2]
         mod.recompute()
         after = snapshot()
-        names_by_root = {}
-        for bone in arm.data.bones:
-            if mod._is_skirt(bone) and mod._is_skirt(bone.parent):
-                root = bone.parent
-                while mod._is_skirt(root.parent):
-                    root = root.parent
-                names_by_root.setdefault(root.name, set()).add(bone.name)
+        names_by_root = mod.skirt_chains(arm)
         roots = sorted(names_by_root)
         group = {root: root for root in roots}
 

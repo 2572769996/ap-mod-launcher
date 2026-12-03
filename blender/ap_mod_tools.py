@@ -14,10 +14,11 @@ Shaping model
   Spread turns the breast about its base. Size goes to 2.2 (the 0.9.12 range); with
   Larger sizes on, beyond that the 2.2 shape grows as a whole. The breasts rest on the ribs
   and hang slightly apart, and the strip between them follows. Below the game's size the
-  breast flattens towards the chest wall under it (the body's surface around the breast,
-  measured straight out of the upright chest, spanned across it like a membrane), down to
-  flat on it at 0; the ribs around it never move, and clothes keep their distance above
-  the skin.
+  breast shrinks towards the chest wall under it (the body's surface around the breast,
+  measured straight out of the upright chest, spanned across it like a membrane): near 1
+  evenly in every direction, a smaller breast; the smaller, the more it flattens instead,
+  down to flat on the wall at 0. Depth and Roundness shape the shrink. The ribs around it
+  never move, and clothes keep their distance above the skin.
   Height lifts the breast with the chest between the breasts (on bodies without breast
   bones: the whole chest region evenly, so a top's band and cups rise together).
 - Butt: a balloon pushed out from inside the pelvis, so a skirt over it moves with it; the
@@ -37,9 +38,10 @@ Shaping model
   pushed out of the shaped body where it grew into them. Accessories below the chest
   (belts, ropes, bags) ride on the surface they lie on.
 - Skirt length: each skirt chain keeps its length above the skirt's top edge and is scaled
-  by Length below it (down to 0.1), so a chain that starts at the waist never lifts the
-  skirt into the torso; the mod builder scales the game's skirt bones by the same
-  per-bone factors (mod.json skirt_factors).
+  by Length below it (down to 0.1: a tenth of the skirt is left), and no vertex rises above
+  that edge, so a chain that starts at the waist never lifts the skirt into the torso; the
+  mod builder scales the game's skirt bones by the same per-bone factors (mod.json
+  skirt_factors).
 - Thighs/waist change girth around the bone axis; hips widen sideways. Each thigh is the
   skin its own leg's bones carry, so inner thighs that touch never mix.
 - Part removal (Accessories panel): outfit meshes that hold several separate pieces (ears
@@ -74,7 +76,7 @@ where the body has none), with its own settings and Impact reach.
 bl_info = {
     "name": "AP Mod Tools",
     "author": "AP-Modding",
-    "version": (0, 9, 23),
+    "version": (0, 9, 24),
     "blender": (4, 2, 0),
     "location": "3D View > Sidebar (N) > AP Mod",
     "description": "Body sliders, jiggle zones, motion preview and mod export for Azur Promilia",
@@ -277,6 +279,7 @@ LIMITS = {  # how far typed values may go, where that is beyond the slider's ran
     "chest_soft": (0.0, 2.0),
     "chest_lift": (-2.0, 2.0),
     "chest_shape": (0.0, 3.0),
+    "chest_round": (-2.0, 2.0),
     "chest_fullness": (-2.0, 2.0),
     "chest_spread": (-2.0, 2.0),
     "chest_spacing": (-2.0, 2.0),
@@ -767,6 +770,14 @@ def plateau_footprint(P, m):
     return 1 - smoothstep(1.0, 2.0, r)
 
 
+def outline(P, m):
+    """The mound's own area: 1 inside most of its footprint, 0 a quarter of its size beyond
+    it (footprint falls off from the middle; bodies without breast bones have only this)."""
+    _, x, y = m.coords(P)
+    r = np.sqrt((x / m.a) ** 2 + (y / np.where(y >= 0, m.b, m.b_down)) ** 2)
+    return 1.0 - smoothstep(0.85, 1.25, r)
+
+
 def bridged_footprint(P, m, scale=1.0):
     """footprint with the gap between the breast and the body's centre line closed: the
     chest between the breasts counts like the breast's own middle."""
@@ -786,8 +797,8 @@ def _grow_0912(P, nrm, m, size, lift, depth, roundness, hs, soft, tip_h, h, y):
     grow = size - 1.0
     h_rel = np.clip(np.maximum(hs, 0) / max(tip_h or m.hmax, m.hmax), 0, 1.3)
     n_up, n_out, n_side = nrm @ m.U, nrm @ m.N, np.abs(nrm @ m.L)
-    r = float(np.clip(roundness, -1.0, 1.0))
-    base = 0.45 + 0.3 * r  # growth at the base against the tip's
+    r = float(np.clip(roundness, *LIMITS["chest_round"]))
+    base = max(0.45 + 0.3 * r, 0.05)  # growth at the base against the tip's (never inward)
     gain = base + (1 - base) * h_rel ** (2.0**-r)
     gain *= 1 - 0.8 * np.maximum(n_up, 0) + (0.3 + 0.4 * (soft - 0.5)) * np.maximum(-n_up, 0)
     gain *= 1 + 0.6 * (depth - 1) * np.maximum(n_out, 0) - 0.4 * (depth - 1) * n_side
@@ -812,11 +823,11 @@ def grow_mound(
     (or keeps it round and wide), Roundness goes from conical (growth at the tip) to full
     and round (growth over the whole breast). Beyond 2.2 (Larger sizes) the 2.2 shape grows
     as a whole (scaled about the base), so a very large breast keeps that round, hanging
-    shape instead of stretching into a long, flat-fronted one. Below 1 the breast flattens
-    towards the chest wall (flatten_to_wall); here only Lift and Softness act, as at size 1
-    and fading with the size. `nrm`, `h_spot`: the direction and height shared by every
-    layer at a spot, so the skin and the clothes on it grow alike; `tip_h`: that surface's
-    tip height."""
+    shape instead of stretching into a long, flat-fronted one. Below 1 the breast shrinks
+    towards the chest wall (shrink_chest, with Depth and Roundness); here only Lift and
+    Softness act, as at size 1 and fading with the size. `nrm`, `h_spot`: the direction and
+    height shared by every layer at a spot, so the skin and the clothes on it grow alike;
+    `tip_h`: that surface's tip height."""
     h, _, y = m.coords(P)
     mask = mask * smoothstep(-0.012, 0.012, h)
     soft = float(np.clip(soft, *LIMITS["chest_soft"]))
@@ -863,15 +874,33 @@ def _wall_frame(breast, side):
 
 
 WALL_GAP = 0.02  # m: what lies this close to the body surface shapes the chest wall
+WALL_ROUND = 0.015  # m: the most the body's rounding raises the wall under a breast
+
+
+def _membrane(edge, known, inside, ring):
+    """Grid values filled in over `inside` from the `known` cells around it: each inside
+    cell the mean of its neighbours (a membrane spanned from its rim)."""
+    use = (known | inside).astype(float)
+    pu = np.pad(use, 1)
+    count = pu[:-2, 1:-1] + pu[2:, 1:-1] + pu[1:-1, :-2] + pu[1:-1, 2:]
+    value = np.where(known, edge, 0.0)
+    value[inside] = edge[ring].mean() if ring.any() else edge[known].mean()
+    for _ in range(1500):
+        pv = np.pad(value * use, 1)
+        mean = (pv[:-2, 1:-1] + pv[2:, 1:-1] + pv[1:-1, :-2] + pv[1:-1, 2:]) / np.maximum(count, 1)
+        value = np.where(inside & (count > 0), mean, value)
+    return value
 
 
 def chest_walls(meshes, frames, links=None):
     """Per breast, the chest wall under it: the outermost surface lying on the body around
-    the breast region, spanned across it like a membrane (heights straight out of the
-    upright chest on a grid, filled in smoothly inside the region from the ring around it).
+    the breast region, spanned across the breast like a membrane (heights straight out of
+    the upright chest on a grid, filled in smoothly inside the region from the ring around
+    it); around the breast itself the wall is that surface. "region": how much each spot
+    belongs to the breast's region (the breast and a margin around it).
     Cloth hanging off the body has no say: the dress falling straight down from a large
     bust (Lan Xiangzi's) stood 14 cm out under the breast, and the wall lay over the breast.
-    Below the game's size the breast flattens towards the wall, so the ribs and the chest
+    Below the game's size the breast shrinks towards the wall, so the ribs and the chest
     around it never move."""
     links = links or body_links(meshes)
     key = tuple(o.name for o in meshes)
@@ -892,6 +921,7 @@ def chest_walls(meshes, frames, links=None):
         m = _wall_frame(breast, side)
         top = np.full((n, n), -np.inf)
         region = np.zeros((n, n))
+        mound = np.zeros((n, n))
         for obj in meshes:
             data = mesh_data(obj)
             if "_cloth_" not in data["part"]:
@@ -906,27 +936,53 @@ def chest_walls(meshes, frames, links=None):
             if obj.name in links["mesh"]:
                 lying = links["mesh"][obj.name][1][front] <= WALL_GAP
                 np.maximum.at(top, (ix[lying], iy[lying]), h[front][lying])
+                breast_w = np.maximum(smoothstep(0.05, 0.5, data["w"][side]), outline(P, breast))
+                np.maximum.at(mound, (ix[lying], iy[lying]), breast_w[front][lying])
             wide = np.maximum(smoothstep(0.0, 0.5, data["w"][side]), footprint(P, breast, 1.6))
             np.maximum.at(region, (ix, iy), wide[front])
         for _ in range(2):  # vertices are 1-2 cm apart: fill the empty cells between them
             top = np.where(np.isfinite(top), top, np.max(neighbours(top, -np.inf), axis=0))
             region = np.where(region > 0, region, np.max(neighbours(region, 0.0), axis=0))
-        inside = region > 0.05
-        known = np.isfinite(top) & ~inside
+            mound = np.where(mound > 0, mound, np.max(neighbours(mound, 0.0), axis=0))
+        for _ in range(3):  # soften the breast's outline (a max over vertices is blocky)
+            mound = np.mean(neighbours(mound, 0.0), axis=0)
+        # this side of the body only (the other breast is no chest wall for this one)
+        centres = (np.arange(n) + 0.5) * cell - span
+        gx, gy = np.meshgrid(centres, centres, indexing="ij")  # grid[ix, iy]
+        world_x = m.B[0] + np.where(np.isfinite(top), top, 0.0) * m.N[0]
+        world_x = world_x + gx * m.L[0] + gy * m.U[0]
+        own = world_x * (1.0 if side == "L" else -1.0) > -0.015
+        inside = (region > 0.05) & own
+        known = np.isfinite(top) & ~inside & own
         if not inside.any() or not known.any():
             continue
-        use = (known | inside).astype(float)
-        wall = np.where(known, top, 0.0)
+        # the chest under the breast: each inside cell the mean of its neighbours (a membrane
+        # from the ring of body around the breast), raised where the body around it is
+        # rounded. A membrane sags behind a rounded rib cage, and below the breasts the chest
+        # sank in at small sizes. The rounding comes from a curved surface (quadratic) fitted
+        # to the body around the breast, on both sides of the centre line (the middle of the
+        # belly stands furthest out) but not over the breasts: how far it bulges over its own
+        # membrane, at most WALL_ROUND (a poor fit, around Lan Xiangzi's large breasts, may
+        # never move the wall back, nor far out)
         ring = known & np.any(neighbours(inside, False), axis=0)
-        wall[inside] = top[ring].mean() if ring.any() else top[known].mean()
-        pu = np.pad(use, 1)
-        count = pu[:-2, 1:-1] + pu[2:, 1:-1] + pu[1:-1, :-2] + pu[1:-1, 2:]
-        for _ in range(1500):  # the membrane: each inside cell the mean of its neighbours
-            pw = np.pad(wall * use, 1)
-            mean = (pw[:-2, 1:-1] + pw[2:, 1:-1] + pw[1:-1, :-2] + pw[1:-1, 2:]) / np.maximum(
-                count, 1
-            )
-            wall = np.where(inside & (count > 0), mean, wall)
+        grow = inside
+        for _ in range(4):
+            grow = np.any(neighbours(grow, False), axis=0)
+        other = frames.get(f"chest_{'R' if side == 'L' else 'L'}")
+        spot = m.B + np.where(np.isfinite(top), top, 0.0)[..., None] * m.N
+        spot = spot + gx[..., None] * m.L + gy[..., None] * m.U
+        clear = np.ones((n, n), dtype=bool)
+        if other is not None:
+            clear = outline(spot.reshape(-1, 3), other).reshape(n, n) < 0.05
+        around = np.isfinite(top) & ~((region > 0.05) & own) & clear & grow
+        wall = _membrane(np.where(np.isfinite(top), top, 0.0), known, inside, ring)
+        if around.sum() >= 12:
+            basis = [np.ones_like(gx), gx, gy, gx * gx, gx * gy, gy * gy]
+            rows = np.stack([b[around] for b in basis], axis=1)
+            coef = np.linalg.lstsq(rows, top[around], rcond=None)[0]
+            curved = sum(c * b for c, b in zip(coef, basis, strict=True))
+            rounding = np.clip(curved - _membrane(curved, known, inside, ring), 0.0, WALL_ROUND)
+            wall = np.where(inside, wall + rounding, wall)
         valid = known | inside
         for _ in range(4):  # reach a few cells past the body's outline (for interpolation)
             vals = neighbours(np.where(valid, wall, 0.0), 0.0)
@@ -935,22 +991,77 @@ def chest_walls(meshes, frames, links=None):
             wall = np.where(valid, wall, np.sum(vals, axis=0) / np.maximum(total, 1))
             valid = valid | (total > 0)
         wall = np.where(valid, wall, np.min(wall[valid]))
+        # the membrane only under the breast itself: around it (the ribs below the breast,
+        # the upper belly) the wall is the body's own surface. A membrane spanned over a
+        # rounded rib cage lies behind it, and the chest there sank in at small sizes (a
+        # crease under the breasts, Luruka's ribbon went behind her dress)
+        body = np.isfinite(top) & (top > wall)
+        wall = np.where(body, wall + (1.0 - np.clip(mound, 0, 1)) * (top - wall), wall)
         out[side] = {"m": m, "wall": wall, "region": region, "cell": cell, "span": span}
+        out[side]["mound"] = np.clip(mound, 0.0, 1.0)
+        out[side].update(_mound_on_wall(meshes, out[side], breast, side))
     _wall_cache["key"], _wall_cache["value"] = key, out
     return out
 
 
+def _mound_on_wall(meshes, w, breast, side):
+    """The breast over its wall: its middle on the wall ("centre", x and y in the wall's
+    frame), how far it reaches from there ("extent": sideways, up and down) and its height
+    above the wall ("tip"). From the body's own surface on the breast's side (the skin and
+    what is tight on it): a dress hanging off the bust (Lan Xiangzi's) stands far out under
+    the breast, and the player's top bridges the cleavage high over the wall."""
+    m, cell, span = w["m"], w["cell"], w["span"]
+    sign = 1.0 if side == "L" else -1.0
+    hs, xs, ys = [], [], []
+    for obj in meshes:
+        data = mesh_data(obj)
+        if "_cloth_" not in data["part"]:
+            continue
+        P = data["base"]
+        h, x, y = m.coords(P)
+        sel = (body_fraction(obj) > 0.95) & (_arm_share(obj) < 0.3) & (h > -0.03)
+        sel &= (sign * P[:, 0] > 0.005) & (_bilinear(w["region"], cell, span, x, y) > 0.3)
+        hs.append(h[sel] - _bilinear(w["wall"], cell, span, x[sel], y[sel]))
+        xs.append(x[sel])
+        ys.append(y[sel])
+    H = np.concatenate(hs) if hs else np.zeros(0)
+    x, y = (np.concatenate(xs), np.concatenate(ys)) if hs else (H, H)
+    up = H > 0.002
+    if up.sum() < 10:  # no mound (a flat chest): the frame's own base and size
+        return {
+            "centre": (0.0, 0.0),
+            "extent": (breast.a, breast.b, breast.b_down),
+            "tip": max(breast.hmax, 0.01),
+        }
+    tip = max(float(np.percentile(H[up], 98)), 0.005)
+    weight = np.clip(H[up], 0, tip) ** 2  # the mound, not its low edges
+    cx = float((weight * x[up]).sum() / weight.sum())
+    cy = float((weight * y[up]).sum() / weight.sum())
+    mound = H > 0.15 * tip
+    dx, dy = x[mound] - cx, y[mound] - cy
+    least = 0.4 * min(breast.a, breast.b)
+
+    def reach(values):
+        return max(float(np.percentile(values, 97)), least) if len(values) > 5 else breast.a
+
+    extent = (reach(np.abs(dx)), reach(dy[dy > 0]), reach(-dy[dy < 0]))
+    return {"centre": (cx, cy), "extent": extent, "tip": tip}
+
+
 LAYER_LIFT = 0.01  # m: the most a layer keeps of its distance above the piece under it
 LAYER_REACH = 0.015  # m: how far below a point the piece under it is looked for
+LAYER_DEPTH = 0.0008  # m: what lies this much below a point is a layer under it
+LAYER_KEEP = 0.001  # m: what a layer keeps above the one under it, however flat the chest
 
 
 def layer_lift(meshes, walls):
     """Per mesh, how far each point of a breast region lies above the layer under it (a top
     on the skin, a clasp on a strap), at most LAYER_LIFT, along the wall's normal. The layer
-    under a point is any surface straight below it along its own normal: 2 mm or more below,
-    within a 45 degree cone (the same surface around a point lies across it, and a top is
-    often one piece with the skin it covers). The flattening keeps that much apart: without
-    it every layer met on the wall at Size 0, and skin and clothes showed through each other."""
+    under a point is any surface straight below it along its own normal: LAYER_DEPTH or more
+    below, within a 45 degree cone (the same surface around a point lies across it, and a
+    top is often one piece with the skin it covers). The chest's shrink keeps that much
+    apart: without it every layer met on the wall at Size 0, and skin and clothes showed
+    through each other. (layer_pairs keeps their order where these distances disagree.)"""
     key = (tuple(o.name for o in meshes), id(walls))
     cached = _wall_cache.get("lift")
     if cached is not None and cached[0] == key:
@@ -979,6 +1090,18 @@ def layer_lift(meshes, walls):
         for i, co in enumerate(every):
             tree.insert(co, i)
         tree.balance()
+
+        def below(co, n, wall_n, reach):
+            """The deepest layer under a point within `reach`, along the wall's normal."""
+            found = tree.find_range(co, reach)
+            if not found:
+                return 0.0
+            d = co - every[[i for _co, i, _dist in found]]
+            depth = d @ n
+            side = np.linalg.norm(d - depth[:, None] * n[None, :], axis=1)
+            under = (depth > LAYER_DEPTH) & (side < depth)
+            return float(max((d[under] @ wall_n).max(), 0.0)) if under.any() else 0.0
+
         start = 0
         for name, sel in owners:
             lift = out[name]
@@ -987,46 +1110,182 @@ def layer_lift(meshes, walls):
                 wall_n = left_normal if co[0] >= 0 else right_normal
                 if wall_n is None:
                     wall_n = left_normal if left_normal is not None else right_normal
-                best = 0.0
-                for _co, i, _dist in tree.find_range(co, LAYER_REACH):
-                    d = co - every[i]
-                    depth = float(d @ n)
-                    if depth > 0.002 and np.linalg.norm(d - depth * n) < depth:
-                        best = max(best, float(d @ wall_n))
-                lift[v] = min(best, LAYER_LIFT)
+                lift[v] = min(below(co, n, wall_n, LAYER_REACH), LAYER_LIFT)
             start += len(sel)
     _wall_cache["lift"] = (key, out)
     return out
 
 
-def _flatten_side(P, w, size, lift=None):
-    """One breast's flattening of points P (and how much they lie in its region)."""
-    m = w["m"]
+CHEST_BASE_MIN = 0.7  # below the game's size the breast's base keeps this much of its size
+
+
+def chest_scales(size, depth=1.0):
+    """How a breast below the game's size shrinks: (f, g), the scale of its base (sideways
+    and up and down) and of its height above the chest wall, at a volume f * f * g = size.
+    Near 1 it shrinks evenly in every direction, like a smaller breast (f = g, about
+    size ** (1/3)); the smaller, the more it flattens instead: the base stops shrinking at
+    CHEST_BASE_MIN, so a small breast never becomes a ball on a flat chest, and at 0 it is
+    flat. Depth shifts the split: deep keeps more height on a narrower base, shallow a wider
+    base with less height. At 1 nothing changes, whatever the Depth."""
+    s = float(np.clip(size, 0.0, 1.0))
+    f = CHEST_BASE_MIN + (1.0 - CHEST_BASE_MIN) * s * s * (2.0 - s)
+    f **= 1.6 ** (float(np.clip(depth, *LIMITS["chest_shape"])) - 1.0)
+    return f, min(s / (f * f), 1.2)
+
+
+def _round_profile(H, tip, g, roundness, size):
+    """Heights above the wall after the shrink: g * H, reshaped by Roundness the more the
+    breast shrinks: round keeps its sides full (a dome), conical keeps the height at its
+    tip and lets the sides fall away. Layers keep their order (a rising function of H)."""
+    r = float(np.clip(roundness, *LIMITS["chest_round"])) * (1.0 - float(np.clip(size, 0, 1)))
+    if abs(r) < 1e-6:
+        return g * H
+    e = 2.0 ** (-0.8 * r)
+    rel = H / tip
+    return g * tip * np.where(rel < 1.0, np.clip(rel, 0.0, 1.0) ** e, rel)
+
+
+def _shrink_side(P, w, size, f, g, roundness, lift=None):
+    """One breast's shrink of points P (see shrink_to_wall): the move along the wall and
+    the move straight out of it."""
+    m, cell, span = w["m"], w["cell"], w["span"]
     h, x, y = m.coords(P)
-    wall = _bilinear(w["wall"], w["cell"], w["span"], x, y)
-    inside = smoothstep(0.02, 0.15, _bilinear(w["region"], w["cell"], w["span"], x, y))
-    above = np.maximum(h - wall - (0.0 if lift is None else lift), 0.0)
-    return -(1.0 - max(size, 0.0)) * above[:, None] * m.N[None, :], inside
+    wall0 = _bilinear(w["wall"], cell, span, x, y)
+    inside = smoothstep(0.02, 0.15, _bilinear(w["region"], cell, span, x, y))
+    H = np.maximum(h - wall0 - (0.0 if lift is None else lift), 0.0)
+    cx, cy = w["centre"]
+    ax, ay_up, ay_down = w["extent"]
+    dx, dy = x - cx, y - cy
+    rho = np.sqrt((dx / ax) ** 2 + (dy / np.where(dy >= 0, ay_up, ay_down)) ** 2)
+    near = smoothstep(-0.03, -0.005, h - wall0)  # on the chest, not its back
+    # the base draws in towards the breast's middle: fully over its core, less towards its
+    # rim and not at all half its size again beyond it (no fold: what lies further out
+    # always moves less)
+    pull = (f - 1.0) * (1.0 - smoothstep(0.6, 1.5, rho)) * near * inside
+    # sideways less and less towards the body's centre line, where it stops: each side
+    # drawn to its own breast, a ribbon down the middle (Luruka's) was pulled apart
+    middle = abs(float((m.B + cx * m.L + cy * m.U)[0]))
+    inner = (dx < 0) & (np.abs(P[:, 0]) < middle)
+    dx = np.where(inner, dx * np.abs(P[:, 0]) / max(middle, 1e-6), dx)
+    x1, y1 = x + pull * dx, y + pull * dy
+    wall1 = _bilinear(w["wall"], cell, span, x1, y1)
+    # each point keeps its place over the wall where it lands, its height above it shrunk
+    dh = (wall1 - wall0) + inside * (_round_profile(H, w["tip"], g, roundness, size) - H)
+    along = (pull * dx)[:, None] * m.L[None, :] + (pull * dy)[:, None] * m.U[None, :]
+    return along, dh[:, None] * m.N[None, :]
 
 
-def flatten_to_wall(P, walls, size, lift=None):
-    """Below the game's size the breast flattens towards the chest wall: every point's
-    height above the wall shrinks with Size (0: flat on the wall). The breast's rim meets the
-    wall, so nothing around it moves, layers keep their order and both halves shrink alike.
+def shrink_to_wall(P, walls, size, depth=1.0, roundness=0.0, lift=None):
+    """Below the game's size the breast shrinks towards the chest wall under it: its base
+    draws in towards its middle and its height above the wall shrinks (chest_scales), so
+    it becomes a smaller breast and, towards 0, a flat chest. Points move along the wall
+    and keep their height above it less the shrink, so nothing goes below the wall (the
+    ribs never cave in), layers keep their order and the chest around the breast stays.
     Each point goes towards the wall of its own side of the body (both regions reach the
     middle, and the other side's wall there can lie lower). `lift`: how far each point lies
-    above the piece under it (layer_lift); it stays that far above the wall."""
+    above the piece under it (layer_lift); it stays that far above the wall. Returns the
+    move along the wall and the move out of it (towards it: negative)."""
+    f, g = chest_scales(size, depth)
     left = smoothstep(-0.01, 0.01, P[:, 0])  # the left breast's side (characters face -Y)
-    out = np.zeros_like(P)
+    along, out = np.zeros_like(P), np.zeros_like(P)
     for side, w in walls.items():
-        flat, inside = _flatten_side(P, w, size, lift)
-        out += flat * (inside * (left if side == "L" else 1 - left))[:, None]
+        a, b = _shrink_side(P, w, size, f, g, roundness, lift)
+        share = (left if side == "L" else 1 - left)[:, None]
+        along += a * share
+        out += b * share
+    return along, out
+
+
+def layer_pairs(items, walls):
+    """Per breast side, the layers lying on each other over the chest: (outer point, the
+    point under it, their distance along the wall's normal), as positions in the items'
+    concatenated points. Under means straight below along the wall's normal (within 3 mm
+    sideways), up to 60 mm deeper: a top over the skin, a trim over the top, a ribbon on the
+    dress (Luruka's lies 0.2 mm over it), the underside of a breast over the chest. A layer is
+    another piece of mesh (0.1 mm or more deeper), or lies 0.5 mm or more under the point
+    along the point's own normal (layer_lift's cone): points of one surface where it runs
+    steeply back (the side of a breast) are not layers. Hair, arms and ornaments keep out of
+    the shrink and have no say."""
+    key = (tuple(obj.name for obj, *_rest in items), id(walls))
+    cached = _wall_cache.get("pairs")
+    if cached is not None and cached[0] == key:
+        return cached[1]
+    from mathutils.kdtree import KDTree
+
+    P = np.concatenate([data["base"] for _obj, data, *_rest in items])
+    normals = np.concatenate([data["nrm"] for _obj, data, *_rest in items])
+    island = np.concatenate(
+        [k * 1_000_000 + _islands(data) for k, (_obj, data, *_rest) in enumerate(items)]
+    )
+    usable = []
+    for obj, data, *_rest in items:
+        use = np.full(len(data["base"]), "_cloth_" in data["part"])
+        use &= (free_share(obj) < 0.5) & (data["arm"] < 0.3)
+        pieces = data.get("pieces")
+        for sel, _anchor in pieces["ornaments"].values() if pieces else ():
+            use[sel] = False
+        usable.append(use)
+    usable = np.concatenate(usable)
+    out = {}
+    for side, w in walls.items():
+        h, x, y = w["m"].coords(P)
+        own = (P[:, 0] >= 0) if side == "L" else (P[:, 0] < 0)
+        region = _bilinear(w["region"], w["cell"], w["span"], x, y) > 0.02
+        sel = np.nonzero(usable & own & region & (h > -0.06))[0]
+        if not len(sel):
+            continue
+        tree = KDTree(len(sel))
+        for i, (a, b) in enumerate(zip(x[sel], y[sel], strict=True)):
+            tree.insert((a, b, 0.0), i)
+        tree.balance()
+        outer, inner = [], []
+        for i, (a, b) in enumerate(zip(x[sel], y[sel], strict=True)):
+            for _co, j, _dist in tree.find_range((a, b, 0.0), 0.003):
+                if 0.0001 < h[sel[i]] - h[sel[j]] < 0.06:
+                    outer.append(sel[i])
+                    inner.append(sel[j])
+        outer, inner = np.array(outer, dtype=np.int64), np.array(inner, dtype=np.int64)
+        d = P[outer] - P[inner]
+        depth = np.einsum("ij,ij->i", d, normals[outer])
+        across = np.linalg.norm(d - depth[:, None] * normals[outer], axis=1)
+        cone = (depth > 0.0005) & (across < depth)
+        layer = cone | (island[outer] != island[inner])
+        outer, inner = outer[layer], inner[layer]
+        out[side] = (outer, inner, h[outer] - h[inner])
+    _wall_cache["pairs"] = (key, out)
     return out
+
+
+def keep_layers(items, walls, moves):
+    """However flat the chest, each layer stays at least LAYER_KEEP (or its own distance,
+    if less) above the layer under it (layer_pairs): an outer point that came closer is
+    pushed back out along the wall's normal. Each point's own lift (layer_lift) is measured
+    along its own normal, so on a stack of thin layers (the player's top and its trims)
+    the lifts disagreed and the layers met or swapped at small sizes. `moves`: per item,
+    the shrink's move, updated in place."""
+    Q = np.concatenate([q for *_rest, q in items])
+    F = Q + np.concatenate(moves)
+    for side, (outer, inner, gap0) in layer_pairs(items, walls).items():
+        if not len(outer):
+            continue
+        n = walls[side]["m"].N
+        want = np.minimum(gap0, LAYER_KEEP)
+        for _ in range(4):  # stacks of layers: what was pushed may push the one over it
+            short = want - (F[outer] - F[inner]) @ n
+            if short.max() <= 1e-6:
+                break
+            need = np.zeros(len(F))
+            np.maximum.at(need, outer, short)
+            F += np.maximum(need, 0.0)[:, None] * n[None, :]
+    start = 0
+    for k, (*_rest, q) in enumerate(items):
+        moves[k] = F[start : start + len(q)] - q
+        start += len(q)
 
 
 def _room(P, walls, lift):
     """How far each point may go back towards the walls: its height above its side's wall
-    (both walls blended across the middle, as flatten_to_wall), less its layer lift."""
+    (both walls blended across the middle, as shrink_to_wall), less its layer lift."""
     left = smoothstep(-0.01, 0.01, P[:, 0])
     room = np.zeros(len(P))
     for side, w in walls.items():
@@ -1036,16 +1295,20 @@ def _room(P, walls, lift):
     return room
 
 
-def flatten_chest(items, walls, size):
-    """The chest's flattening below the game's size, after everything else: each point
-    lands between where it was and the wall, plus its distance above the piece under it
-    (so no layer is carried below the wall, and layers stay apart). Cloth hanging in front
-    of the breast follows the breast under it; arms, hair, ears, tails and ornaments keep
-    out of it (hold_pieces puts the last ones back)."""
+def shrink_chest(items, walls, s):
+    """The chest's shrink below the game's size (shrink_to_wall), after everything else:
+    each point lands over the wall, at least its distance above the piece under it (so no
+    layer is carried below the wall, and layers stay apart). Cloth hanging in front of the
+    breast follows the breast under it; arms, hair, ears, tails and ornaments keep out of
+    it (hold_pieces puts the last ones back)."""
+    size = s["chest_size"]
     if not walls or size >= 1.0:
         return
+    shape = (size, s.get("chest_shape", 1.0), s.get("chest_round", 0.0))
     lifts = layer_lift([obj for obj, *_rest in items], walls)
-    for obj, data, P, Q in items:
+    moves = []
+    for obj, data, P, _Q in items:
+        moves.append(np.zeros_like(P))
         if "_cloth_" not in data["part"]:
             continue
         lift = lifts[obj.name]
@@ -1054,19 +1317,26 @@ def flatten_chest(items, walls, size):
         if loose:  # hanging cloth stays as far above the body as it hung, up to LAYER_LIFT
             hangs = pieces["loose"] > 0.01
             lift = np.where(hangs, np.maximum(lift, np.clip(pieces["gap"], 0, LAYER_LIFT)), lift)
-        flat = flatten_to_wall(P, walls, size, lift)
+        along, out = shrink_to_wall(P, walls, *shape, lift)
+        move = along + out
         if loose:
             # hanging cloth comes back with the breast it rests on: as far as the body point
-            # under it moves, or its own flattening if that is further (a dress falling
-            # straight down from a large bust, Lan Xiangzi's, followed only the underbust
-            # under it and stood out like a shelf)
-            follow = pieces["reach"][:, None] * flatten_to_wall(pieces["S"], walls, size)
-            length = np.linalg.norm(follow, axis=1)  # never below the wall (and its lift)
-            follow *= np.minimum(1.0, _room(P, walls, lift) / np.maximum(length, 1e-9))[:, None]
-            further = (follow * follow).sum(axis=1) > (flat * flat).sum(axis=1)
+            # under it moves, or its own shrink if that is further (a dress falling straight
+            # down from a large bust, Lan Xiangzi's, followed only the underbust under it and
+            # stood out like a shelf)
+            f_along, f_out = shrink_to_wall(pieces["S"], walls, *shape)
+            reach = pieces["reach"][:, None]
+            f_out = reach * f_out
+            length = np.linalg.norm(f_out, axis=1)  # never below the wall (and its lift)
+            f_out *= np.minimum(1.0, _room(P, walls, lift) / np.maximum(length, 1e-9))[:, None]
+            follow = reach * f_along + f_out
+            further = (follow * follow).sum(axis=1) > (move * move).sum(axis=1)
             a = pieces["loose"][:, None]
-            flat = (1 - a) * flat + a * np.where(further[:, None], follow, flat)
-        Q += flat * (1 - smoothstep(0.3, 0.6, data["arm"]))[:, None]
+            move = (1 - a) * move + a * np.where(further[:, None], follow, move)
+        moves[-1] = move * (1 - smoothstep(0.3, 0.6, data["arm"]))[:, None]
+    keep_layers(items, walls, moves)
+    for (_obj, _data, _P, Q), move in zip(items, moves, strict=True):
+        Q += move
 
 
 def shape_mound(P, nrm, m, mask, s):
@@ -1721,28 +1991,45 @@ def _skirt_ornament(bone):
     return "skirt" in low and any(word in low for word in SKIRT_ORNAMENTS)
 
 
-def skirt_pivots(arm):
-    """Per skirt chain (its first bone), the height where the skirt it moves begins: the
-    highest vertex hanging at least half on the chain's moving bones, at most the chain's
-    first bone. A chain can start above the skirt (Terara's start at the waist), so scaled
-    from its first bone, the skirt's top edge would rise into the torso."""
-    if "skirt_pivots" in _cache:
-        return _cache["skirt_pivots"]
-    mw = arm.matrix_world
+def skirt_chains(arm):
+    """Per skirt chain (its first bone's name), the chain's bones: the first and every skirt
+    bone hanging from it (bells on the chain left out)."""
     chains = {}
     for b in arm.data.bones:
         if _is_skirt(b) and _is_skirt(b.parent) and not _skirt_ornament(b):
             root = b.parent
             while _is_skirt(root.parent):
                 root = root.parent
-            chains.setdefault(root.name, set()).add(b.name)
+            chains.setdefault(root.name, {root.name}).add(b.name)
+    return chains
+
+
+def _chain_shares(obj, chains):
+    """Per chain, how much of each vertex of obj hangs on it."""
+    names, idx, wts = weight_backup(obj)
+    out = {}
+    for root, bones in chains.items():
+        on = np.array([n in bones for n in names] + [False])
+        out[root] = (wts * on[np.minimum(idx, len(names))]).sum(axis=1)
+    return out
+
+
+def skirt_pivots(arm):
+    """Per skirt chain (its first bone), the height where the skirt it carries begins: its
+    top edge, the highest vertex hanging at least half on the chain, at most the chain's
+    first bone. Skirt length scales the skirt from there, so at 0.1 a tenth of it is left.
+    (Up to 0.9.23 it began where the vertices hang at least half on the bones that move:
+    on the player's skirt 10-14 cm lower, and 0.1 left most of the skirt.) A chain can
+    start above the skirt (Terara's start at the waist): skirt_displacement keeps the top
+    edge from rising into the torso."""
+    if "skirt_pivots" in _cache:
+        return _cache["skirt_pivots"]
+    mw = arm.matrix_world
+    chains = skirt_chains(arm)
     tops = {}
     for obj in shaped_meshes():
-        names, idx, wts = weight_backup(obj)
         z = mesh_data(obj)["base"][:, 2]
-        for root, moving in chains.items():
-            on = np.array([n in moving for n in names] + [False])
-            share = (wts * on[np.minimum(idx, len(names))]).sum(axis=1)
+        for root, share in _chain_shares(obj, chains).items():
             if (share >= 0.5).any():
                 tops[root] = max(tops.get(root, -np.inf), float(z[share >= 0.5].max()))
     out = {}
@@ -1810,14 +2097,38 @@ def skirt_deltas(arm, length):
     return {name: d for name, d in out.items() if name in factors}
 
 
-def skirt_displacement(obj, deltas):
-    """Vertices follow their skirt bones' rest change by their original skin weights."""
+def skirt_displacement(obj, deltas, arm=None, length=1.0):
+    """Vertices follow their skirt bones' rest change by their original skin weights; their
+    height on the skirt is scaled by `length` from the skirt's top edge (skirt_pivots), so
+    at 0.1 a tenth of the skirt is left. Following the bones alone, a hem hanging 10 cm
+    below the last bone that carries it (the player's) kept those 10 cm, and 0.1 left half
+    the skirt. No vertex rises above the top edge, or above where it was if it lies higher:
+    a vertex at the top hanging partly on a bone that moves up (Terara's waist) would lift
+    the skirt into the torso."""
     names, idx, wts = weight_backup(obj)
     table = np.zeros((len(names), 3))
     for j, name in enumerate(names):
         if name in deltas:
             table[j] = deltas[name]
-    return np.einsum("nk,nkc->nc", wts, table[idx])
+    d = np.einsum("nk,nkc->nc", wts, table[idx])
+    if arm is None or not d.any():
+        return d
+    pivots = skirt_pivots(arm)
+    z = mesh_data(obj)["base"][:, 2]
+    top = np.full(len(z), -np.inf)
+    on = np.zeros(len(z))
+    for root, share in _chain_shares(obj, skirt_chains(arm)).items():
+        if root in pivots:
+            top = np.where(share > 0.05, np.maximum(top, pivots[root]), top)
+            on += share
+    skirt = np.isfinite(top)
+    below = skirt & (z < top)
+    a = np.clip(on, 0.0, 1.0)
+    scaled = np.where(below, top - length * (top - z) - z, 0.0)  # height scaled from the top
+    dz = np.where(below, a * scaled + (1.0 - a) * d[:, 2], d[:, 2])
+    limit = np.where(skirt, np.maximum(z, top), np.inf)
+    d[:, 2] = np.minimum(z + dz, limit) - z
+    return d
 
 
 # =========================================================================== pieces
@@ -2698,7 +3009,7 @@ def recompute(context=None):
         items.append((obj, data, P, P + d))
     hold_pieces(items, links)
     soft_tissue(items, s, frames)
-    flatten_chest(items, walls, s["chest_size"])
+    shrink_chest(items, walls, s)
     hold_pieces(items, links)
     clear_of_body(items, links)
     for obj, data, P, Q in items:
@@ -2707,7 +3018,7 @@ def recompute(context=None):
         if fold.any():  # flesh only: belts and buckles in front keep their shape
             d += fold * smoothstep(0.5, 0.9, body_fraction(obj))[:, None]
         if deltas:
-            d += skirt_displacement(obj, deltas)
+            d += skirt_displacement(obj, deltas, skeleton(), s["skirt_length"])
         pieces = data.get("pieces")
         for sel, _anchor in pieces["ornaments"].values() if pieces else ():
             keep_rigid_off_midline(d, P, sel)

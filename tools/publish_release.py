@@ -8,11 +8,13 @@ are never printed.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import mimetypes
 import os
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -93,7 +95,37 @@ def verify_release(api: GitHub, tag: str, assets: list[Path]) -> dict:
         asset = remote.get(path.name)
         if not asset or asset.get("size") != path.stat().st_size:
             raise RuntimeError(f"release asset is missing or has the wrong size: {path.name}")
+        digest = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+        if asset.get("digest") and asset["digest"] != digest:
+            raise RuntimeError(f"release asset differs from the local file: {path.name}")
     return release
+
+
+def upload_asset(api: GitHub, release_id: int, path: Path, attempts: int = 3) -> None:
+    """Upload one asset. An asset with the same sha256 that finished uploading (in an
+    earlier, interrupted run, or a try whose answer was lost) is kept; anything else under
+    that name is replaced. A dropped connection is retried."""
+    digest = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+    for attempt in range(1, attempts + 1):
+        assets = api.request("GET", f"/repos/{api.repo}/releases/{release_id}/assets?per_page=100")
+        found = next((a for a in assets or [] if a["name"] == path.name), None)
+        if found and found.get("state") == "uploaded" and found.get("digest") == digest:
+            print(f"  {path.name}: already uploaded")
+            return
+        if found:
+            api.request("DELETE", f"/repos/{api.repo}/releases/assets/{found['id']}")
+        query = urllib.parse.urlencode({"name": path.name})
+        content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        upload = f"https://uploads.github.com/repos/{api.repo}/releases/{release_id}/assets?{query}"
+        try:
+            api.request("POST", upload, path.read_bytes(), content_type)
+            print(f"  {path.name}: uploaded")
+            return
+        except (urllib.error.URLError, ConnectionError, TimeoutError) as exc:
+            if attempt == attempts:
+                raise
+            print(f"  {path.name}: upload interrupted ({exc}), trying again")
+            time.sleep(10 * attempt)
 
 
 def publish(api: GitHub, tag: str, title: str, notes: str, assets: list[Path]) -> dict:
@@ -116,16 +148,8 @@ def publish(api: GitHub, tag: str, title: str, notes: str, assets: list[Path]) -
         release = api.request(
             "POST", f"/repos/{api.repo}/releases", {**payload, "draft": True}
         )
-    existing = {asset["name"]: asset for asset in release.get("assets", [])}
     for path in assets:
-        if path.name in existing:
-            api.request(
-                "DELETE", f"/repos/{api.repo}/releases/assets/{existing[path.name]['id']}"
-            )
-        query = urllib.parse.urlencode({"name": path.name})
-        content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-        upload = f"https://uploads.github.com/repos/{api.repo}/releases/{release['id']}/assets?{query}"
-        api.request("POST", upload, path.read_bytes(), content_type)
+        upload_asset(api, release["id"], path)
     api.request(
         "PATCH",
         f"/repos/{api.repo}/releases/{release['id']}",
